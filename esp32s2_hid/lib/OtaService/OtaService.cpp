@@ -9,8 +9,19 @@
 #include <esp_mac.h>
 #include <esp_ota_ops.h>
 
+// Rollback protection: the bootloader has CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE.
+// The Arduino core would mark a freshly OTA'd image valid right at boot; deferring
+// that means an image that crashes, hangs (loop watchdog) or reboots before it has
+// run healthily for OTA_HEALTHY_MS is rolled back to the previous slot by the bootloader.
+extern "C" bool verifyRollbackLater() { return true; }
+
+#ifndef OTA_HEALTHY_MS
+#define OTA_HEALTHY_MS 30000
+#endif
+
 namespace {
 WebServer server(80);
+bool gPendingVerify = false;
 const char *gVersion = "?";
 String gSsid;
 bool gStaEnabled = false;
@@ -43,6 +54,27 @@ String runningPartition() {
   return p ? String(p->label) : String("?");
 }
 
+String otaState() {
+  esp_ota_img_states_t st;
+  if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) != ESP_OK) return "none";
+  switch (st) {
+    case ESP_OTA_IMG_NEW: return "new";
+    case ESP_OTA_IMG_PENDING_VERIFY: return "pending_verify";
+    case ESP_OTA_IMG_VALID: return "valid";
+    case ESP_OTA_IMG_INVALID: return "invalid";
+    case ESP_OTA_IMG_ABORTED: return "aborted";
+    default: return "undefined";
+  }
+}
+
+void markValid(const char *why) {
+  if (!gPendingVerify) return;
+  if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+    gPendingVerify = false;
+    Serial.printf("[OTA] image marked valid (%s)\n", why);
+  }
+}
+
 bool checkAuth() {
   if (server.authenticate(OTA_USER, OTA_PASSWORD)) return true;
   server.requestAuthentication(BASIC_AUTH, "S2HID", "unauthorized");
@@ -54,6 +86,8 @@ String infoJson() {
   s += "\"version\":\"" + String(gVersion) + "\"";
   s += ",\"build\":\"" __DATE__ " " __TIME__ "\"";
   s += ",\"partition\":\"" + runningPartition() + "\"";
+  s += ",\"ota_state\":\"" + otaState() + "\"";
+  s += ",\"reset_reason\":" + String((int)esp_reset_reason());
   s += ",\"uptime_s\":" + String(millis() / 1000);
   s += ",\"heap\":" + String(ESP.getFreeHeap());
   s += ",\"psram\":" + String(ESP.getFreePsram());
@@ -117,13 +151,20 @@ void setupWeb() {
             gUpdateError = "unauthorized";
             return;
           }
+          // esp_ota_begin() refuses to start while the running image is unconfirmed;
+          // serving an authenticated upload is proof enough that it works.
+          markValid("new upload");
           gBusy = true;
           Serial.printf("[OTA] HTTP upload started: %s\n", up.filename.c_str());
           if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) gUpdateError = Update.errorString();
         } else if (up.status == UPLOAD_FILE_WRITE) {
+          // The whole request is processed inside a single handleClient() call,
+          // so the loop watchdog must be fed per chunk or it resets mid-upload.
+          feedLoopWDT();
           if (gUpdateError.isEmpty() && Update.write(up.buf, up.currentSize) != up.currentSize)
             gUpdateError = Update.errorString();
         } else if (up.status == UPLOAD_FILE_END) {
+          feedLoopWDT();
           if (gUpdateError.isEmpty()) {
             if (Update.end(true))
               Serial.printf("[OTA] HTTP upload done: %u bytes\n", up.totalSize);
@@ -163,9 +204,12 @@ void setupArduinoOta() {
   ArduinoOTA.setPassword(OTA_PASSWORD);
   ArduinoOTA.setMdnsEnabled(false);  // mDNS is started below by us
   ArduinoOTA.onStart([] {
+    markValid("new upload");
     gBusy = true;
     Serial.println("[OTA] espota started");
   });
+  // ArduinoOTA also receives the whole image inside one handle() call.
+  ArduinoOTA.onProgress([](unsigned int, unsigned int) { feedLoopWDT(); });
   ArduinoOTA.onEnd([] { Serial.println("[OTA] espota done"); });
   ArduinoOTA.onError([](ota_error_t e) {
     gBusy = false;
@@ -179,6 +223,13 @@ namespace OtaService {
 
 void begin(const char *fwVersion) {
   gVersion = fwVersion;
+
+  esp_ota_img_states_t st;
+  gPendingVerify = esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK &&
+                   st == ESP_OTA_IMG_PENDING_VERIFY;
+  // A hang anywhere in setup()/loop() longer than the task watchdog timeout (5 s)
+  // resets the board; before the image is confirmed that triggers a rollback.
+  enableLoopWDT();
 
   pinMode(STATUS_LED_PIN, OUTPUT);
   setLed(false);
@@ -213,14 +264,16 @@ void begin(const char *fwVersion) {
   setupArduinoOta();
   setupWeb();
 
-  Serial.printf("[OTA] AP %s  IP %s  version %s  partition %s\n", gSsid.c_str(),
-                WiFi.softAPIP().toString().c_str(), gVersion, runningPartition().c_str());
+  Serial.printf("[OTA] AP %s  IP %s  version %s  partition %s  state %s\n", gSsid.c_str(),
+                WiFi.softAPIP().toString().c_str(), gVersion, runningPartition().c_str(),
+                otaState().c_str());
 }
 
 void loop() {
   ArduinoOTA.handle();
   server.handleClient();
   updateLed();
+  if (gPendingVerify && millis() >= OTA_HEALTHY_MS) markValid("healthy uptime");
   if (gRebootPending && (int32_t)(millis() - gRebootAt) >= 0) {
     delay(100);
     ESP.restart();

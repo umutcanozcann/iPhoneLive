@@ -15,5 +15,14 @@ void loop() {
     last = millis();
     Serial.printf("[S2HID] version %s, uptime %lus\n", FW_VERSION, millis() / 1000);
   }
+#ifdef OTA_SELFTEST_HANG
+  // Rollback self-test build only: hang before the image is confirmed. The loop
+  // watchdog resets the board and the bootloader must boot the previous slot.
+  if (millis() > 10000) {
+    Serial.println("[TEST] hanging on purpose");
+    while (true) {
+    }
+  }
+#endif
   delay(2);
 }

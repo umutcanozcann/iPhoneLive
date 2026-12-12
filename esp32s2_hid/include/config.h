@@ -11,7 +11,7 @@
 // Firmware version; can be overridden with a build flag for OTA tests
 // (PLATFORMIO_BUILD_FLAGS=-DFW_VERSION=\"1.0.1\")
 #ifndef FW_VERSION
-#define FW_VERSION "1.0.2"
+#define FW_VERSION "1.0.5"
 #endif
 
 // Status LED: blinks while joining the Wi-Fi network, off once connected

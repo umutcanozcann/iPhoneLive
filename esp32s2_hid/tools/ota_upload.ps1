@@ -26,9 +26,9 @@ $before = curl.exe -s --max-time 5 "http://$Ip/info"
 if (-not $before) { throw "Board not responding at $Ip (is the PC on the same network / S2HID AP?)" }
 Write-Host "Before: $before"
 
-$result = curl.exe -s --max-time 180 -u "${User}:${Pass}" -F "firmware=@$Bin" "http://$Ip/update"
+$result = (curl.exe -s --max-time 180 -u "${User}:${Pass}" -F "firmware=@$Bin" "http://$Ip/update") -join "`n"
 Write-Host "Reply : $result"
-if ($result -notmatch '^OK') { throw "Upload failed" }
+if (-not $result.StartsWith('OK')) { throw "Upload failed (empty reply = connection dropped / board reset)" }
 
 Write-Host "Board is rebooting, waiting..."
 $t0 = Get-Date
