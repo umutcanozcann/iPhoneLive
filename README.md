@@ -445,8 +445,22 @@ docs/img/                    pictures in this README
 
 ## Third-party software
 
-iPhoneLive does not include or redistribute these; they are downloaded separately:
+This repository contains only iPhoneLive's own source code and pictures. No third-party source, binary or driver is included or redistributed. The components below are downloaded separately, each under its own license (checked December 2026).
 
-* [uxplay-windows](https://github.com/leapbtw/uxplay-windows), a Windows build of [UxPlay](https://github.com/FDH2/UxPlay) (GPL-3.0): the AirPlay receiver.
-* [TAP-Windows6](https://github.com/OpenVPN/tap-windows6) (OpenVPN): the virtual Ethernet adapter.
-* [TinyUSB](https://github.com/hathach/tinyusb) (MIT) and the [Arduino core for ESP32](https://github.com/espressif/arduino-esp32) (LGPL-2.1), used by the firmware.
+**PC side.** iPhoneLive runs these as separate programs or drivers; it does not link their code:
+
+| Component | Used for | License |
+|---|---|---|
+| [uxplay-windows](https://github.com/leapbtw/uxplay-windows), a Windows build of [UxPlay](https://github.com/FDH2/UxPlay) | AirPlay receiver, started as a separate process | GPL-3.0. Its package also contains mDNSResponder (BSD-3-Clause / Apache-2.0) and GStreamer (LGPL); see its `LICENSE.rtf`. |
+| [TAP-Windows6](https://github.com/OpenVPN/tap-windows6) | virtual Ethernet adapter, used through its device interface | GPL-2.0 (`tap-windows.h` is also available under MIT) |
+| [.NET / ASP.NET Core](https://github.com/dotnet/aspnetcore) | runtime and the local API server | MIT |
+
+**Firmware.** Built with PlatformIO, which fetches these frameworks at build time; they are not part of this repository:
+
+| Component | License |
+|---|---|
+| [ESP-IDF](https://github.com/espressif/esp-idf) | Apache-2.0 |
+| [Arduino core for ESP32](https://github.com/espressif/arduino-esp32) | LGPL-2.1 |
+| [TinyUSB](https://github.com/hathach/tinyusb) | MIT |
+
+A firmware binary built from this repository contains those three. Anyone who distributes such a binary must ship their license notices with it. For the LGPL-2.1 part, they must also make the firmware's own sources available, so it can be rebuilt against a changed library; this repository already does that.
