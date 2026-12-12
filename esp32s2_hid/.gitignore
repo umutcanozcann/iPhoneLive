@@ -1,0 +1,12 @@
+# PlatformIO build output
+.pio/
+.vscode/
+out/
+
+# Secrets (Wi-Fi password, OTA/AP passwords)
+include/secrets.h
+
+# Flash backups / temporary files
+yedek/
+backup/
+*.bin
