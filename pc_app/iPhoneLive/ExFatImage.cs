@@ -230,6 +230,7 @@ internal static class ExFatImage
                 int secondary = d[o + 1];
                 ushort attr = BinaryPrimitives.ReadUInt16LittleEndian(d.AsSpan(o + 4));
                 uint modified = BinaryPrimitives.ReadUInt32LittleEndian(d.AsSpan(o + 12));
+                byte modified10ms = d[o + 21], modifiedUtcOffset = d[o + 23];
                 int s = o + 32;
                 if (s + 32 > d.Length || d[s] != 0xC0) continue;  // stream extension must follow
                 byte flags = d[s + 1];
@@ -248,8 +249,13 @@ internal static class ExFatImage
                 string path = prefix.Length == 0 ? name.ToString() : prefix + "/" + name;
                 bool dir = (attr & 0x10) != 0;
                 bool noChain = (flags & 0x02) != 0;
-                yield return new FatImage.Entry(path, dir ? 0 : (long)dataLen, fc, DosTime(modified), dir)
-                    { NoFatChain = noChain };
+                var local = DosTime(modified)?.AddMilliseconds(Math.Min((int)modified10ms, 199) * 10);
+                // UtcOffset: bit 7 = valid, bits 0-6 = signed offset in 15-minute steps
+                TimeSpan? offset = (modifiedUtcOffset & 0x80) != 0
+                    ? TimeSpan.FromMinutes(15 * (((modifiedUtcOffset & 0x7F) ^ 0x40) - 0x40))
+                    : null;
+                yield return new FatImage.Entry(path, dir ? 0 : (long)dataLen, fc, local, dir)
+                    { NoFatChain = noChain, UtcOffset = offset };
                 if (dir && fc >= 2)
                     foreach (var e in WalkDir(fc, dataLen, noChain, path, depth + 1)) yield return e;
             }

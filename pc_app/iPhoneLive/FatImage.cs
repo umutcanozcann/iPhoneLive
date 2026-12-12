@@ -137,6 +137,9 @@ internal static class FatImage
     {
         /// <summary>exFAT: the file's clusters are contiguous and not chained in the FAT.</summary>
         public bool NoFatChain { get; init; }
+        /// <summary>exFAT: offset of <see cref="Modified"/> from UTC as recorded by the writer; null = unknown (FAT32).</summary>
+        public TimeSpan? UtcOffset { get; init; }
+        public DateTime? ModifiedUtc => Modified is { } m && UtcOffset is { } o ? m - o : null;
     }
 
     public sealed class Volume : IDriveVolume

@@ -26,12 +26,16 @@ internal sealed class PhoneController : IDisposable
         Log = new ActionLog(settings.ResolvedSessionRoot);
         Usb = new UsbDrive(Log.Folder);
         Usb.Log += m => Message?.Invoke(m);
-        Usb.FileExtracted += (path, size, sha, dest, modified, system) =>
+        Usb.FileExtracted += (e, sha, dest, system) =>
         {
+            // Times as the phone recorded them: local time, its UTC offset (exFAT) and UTC.
+            string when = e.Modified is not { } m ? ""
+                : e.UtcOffset is { } o
+                    ? $" modified_local={m:yyyy-MM-dd HH:mm:ss.ff} utc_offset={(o < TimeSpan.Zero ? "-" : "+")}{o:hh\\:mm} modified_utc={e.ModifiedUtc:yyyy-MM-ddTHH:mm:ss.ffZ}"
+                    : $" modified={m:yyyy-MM-dd HH:mm:ss} (time zone not recorded)";
             // OS metadata (Spotlight index, "._" files) is kept and logged too, under its own action.
-            Log.Write("app", system ? "usb-system-file" : "usb-file",
-                $"\"{path}\" size={size}{(modified is { } m ? $" modified={m:yyyy-MM-dd HH:mm:ss}" : "")}", dest, sha);
-            if (!system) Message?.Invoke($"Received from the phone: {Path.GetFileName(dest)} ({size / 1048576.0:F1} MB) -> {dest}");
+            Log.Write("app", system ? "usb-system-file" : "usb-file", $"\"{e.Path}\" size={e.Size}{when}", dest, sha);
+            if (!system) Message?.Invoke($"Received from the phone: {Path.GetFileName(dest)} ({e.Size / 1048576.0:F1} MB) -> {dest}");
         };
         Hid.Log += m => Message?.Invoke(m);
         Bridge.Log += m => Message?.Invoke(m);

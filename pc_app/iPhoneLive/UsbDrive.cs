@@ -43,7 +43,7 @@ internal sealed class UsbDrive : IDisposable
     public string Format { get; private set; } = "";
     public event Action<string>? Log;
     /// <summary>A file was extracted: relative path, size, SHA-256, destination, FAT modified time, OS file.</summary>
-    public event Action<string, long, string, string, DateTime?, bool>? FileExtracted;
+    public event Action<FatImage.Entry, string, string, bool>? FileExtracted;  // entry, sha256, destination, OS file
 
     private static readonly string[] SystemDirs =
         { ".Spotlight-V100", ".fseventsd", ".Trashes", ".TemporaryItems", ".DocumentRevisions-V100", "System Volume Information" };
@@ -237,12 +237,14 @@ internal sealed class UsbDrive : IDisposable
             string dest = FreeName(Path.Combine(system ? SystemFolder : FilesFolder, SafeRelative(e.Path)));
             Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
             File.Move(tmp, dest);  // never overwrites: FreeName picked an unused name
-            if (e.Modified is { } m) File.SetLastWriteTime(dest, m);
+            // the writer's time: UTC when the volume recorded its offset (exFAT), else as stored
+            if (e.ModifiedUtc is { } mu) File.SetLastWriteTimeUtc(dest, DateTime.SpecifyKind(mu, DateTimeKind.Utc));
+            else if (e.Modified is { } m) File.SetLastWriteTime(dest, m);
             _manifest[e.Path] = new Manifest(e.Size, sha, dest, e.FirstCluster);
             Interlocked.Increment(ref Extracted);
             count++;
             if (!system) LastUserFile = dest;
-            FileExtracted?.Invoke(e.Path, e.Size, sha, dest, e.Modified, system);
+            FileExtracted?.Invoke(e, sha, dest, system);
         }
         SaveManifest();
         if (writesAtStart > 0 && count == 0) Log?.Invoke("USB drive: scanned, no new files");
