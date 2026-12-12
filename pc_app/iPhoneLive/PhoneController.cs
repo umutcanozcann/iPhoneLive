@@ -47,10 +47,10 @@ internal sealed class PhoneController : IDisposable
     }
 
     /// <summary>The device currently mirroring (the one plugged into the board), for other tools:
-    /// %LOCALAPPDATA%\iPhoneLive\mirror_device.json. The ios-ekran-hid-inceleme skill (ESP mode)
+    /// %USERPROFILE%\iPhoneLive\mirror_device.json. The ios-ekran-hid-inceleme skill (ESP mode)
     /// checks it against its list of devices that must never receive input.</summary>
     public static string MirrorDeviceFile =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "iPhoneLive", "mirror_device.json");
+        Path.Combine(AppSettings.Folder, "mirror_device.json");
 
     private static void WriteMirrorDevice(string name, string model, string id)
     {

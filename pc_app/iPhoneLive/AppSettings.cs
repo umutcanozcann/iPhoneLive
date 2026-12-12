@@ -29,8 +29,15 @@ internal sealed class AppSettings
             ApiToken = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
     }
 
+    /// <summary>%USERPROFILE%\iPhoneLive: settings, sessions and mirror_device.json. Not AppData:
+    /// packaged (MSIX) apps that start this program redirect AppData writes to a private copy
+    /// that Explorer and other tools cannot see and that is deleted with the package. Not
+    /// Documents either, which is often synced to a cloud service.</summary>
     public static string Folder =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "iPhoneLive");
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "iPhoneLive");
+
+    private static string OldFilePath =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "iPhoneLive", "settings.json");
 
     private static string FilePath => Path.Combine(Folder, "settings.json");
 
@@ -55,18 +62,22 @@ internal sealed class AppSettings
             ? UxPlayPath
             : Path.Combine(AppContext.BaseDirectory, "uxplay-windows", "uxplay-windows.exe");
 
+    // Local by default (see Folder): session logs and screenshots of a phone must stay visible
+    // on this PC and must not be synced to a cloud service.
     [System.Text.Json.Serialization.JsonIgnore]
-    // Local by default: Documents is often redirected to OneDrive, and session logs and
-    // screenshots of a phone must not be synced to a cloud service.
     public string ResolvedSessionRoot =>
-        !string.IsNullOrWhiteSpace(SessionRoot)
-            ? SessionRoot
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "iPhoneLive", "sessions");
+        !string.IsNullOrWhiteSpace(SessionRoot) ? SessionRoot : Path.Combine(Folder, "sessions");
 
     public static AppSettings Load()
     {
         try
         {
+            if (!File.Exists(FilePath) && File.Exists(OldFilePath))
+            {
+                // one-time move from the old location (%APPDATA%\iPhoneLive)
+                Directory.CreateDirectory(Folder);
+                File.Copy(OldFilePath, FilePath);
+            }
             if (File.Exists(FilePath))
                 return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
         }
