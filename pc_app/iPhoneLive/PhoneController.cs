@@ -14,6 +14,7 @@ internal sealed class PhoneController : IDisposable
     public TapBridge Bridge { get; } = new();
     public UxPlayHost UxPlay { get; } = new();
     public ActionLog Log { get; }
+    public UsbDrive Usb { get; }
     public MirrorView? View { get; set; }
 
     public event Action<string>? Message;
@@ -23,6 +24,15 @@ internal sealed class PhoneController : IDisposable
     {
         Settings = settings;
         Log = new ActionLog(settings.ResolvedSessionRoot);
+        Usb = new UsbDrive(Log.Folder);
+        Usb.Log += m => Message?.Invoke(m);
+        Usb.FileExtracted += (path, size, sha, dest, modified, system) =>
+        {
+            // OS metadata (Spotlight index, "._" files) is kept and logged too, under its own action.
+            Log.Write("app", system ? "usb-system-file" : "usb-file",
+                $"\"{path}\" size={size}{(modified is { } m ? $" modified={m:yyyy-MM-dd HH:mm:ss}" : "")}", dest, sha);
+            if (!system) Message?.Invoke($"Received from the phone: {Path.GetFileName(dest)} ({size / 1048576.0:F1} MB) -> {dest}");
+        };
         Hid.Log += m => Message?.Invoke(m);
         Bridge.Log += m => Message?.Invoke(m);
         UxPlay.Log += m => Message?.Invoke(m);
@@ -366,6 +376,7 @@ internal sealed class PhoneController : IDisposable
         try { ReleaseAll("app"); } catch { }
         Hid.Dispose();
         Bridge.Dispose();
+        Usb.Dispose();
         UxPlay.Dispose();
     }
 }

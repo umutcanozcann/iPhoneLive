@@ -1,15 +1,19 @@
 // Wi-Fi OTA base + USB HID pipe (keyboard, relative/absolute mouse, consumer
-// control) + USB Ethernet (CDC-NCM) bridged over Wi-Fi, all driven from the PC.
+// control) + USB Ethernet (CDC-NCM) bridged over Wi-Fi + USB mass storage backed by a
+// disk image on the PC, all driven from the PC.
 #include <Arduino.h>
 #include <USB.h>
 
 #include "HidPipe.h"
 #include "Log.h"
 #include "NetPipe.h"
+#include "StoragePipe.h"
 #include "OtaService.h"
 #include "config.h"
 
+#if USB_CDC_ENABLED
 static USBCDC *gCdc = nullptr;
+#endif
 
 void setup() {
   OtaService::begin(FW_VERSION);  // always first: recovery path
@@ -28,9 +32,12 @@ void setup() {
 #if NET_ENABLED
   NetPipe::begin();
 #endif
+#if MSC_ENABLED
+  StoragePipe::begin();
+#endif
   USB.begin();
-  Log::printf("[S2HID] version %s, USB %s (%u mA), CDC %s, NCM %s", FW_VERSION, USB_PRODUCT_NAME,
-              (unsigned)USB_POWER_MA, USB_CDC_ENABLED ? "on" : "off", NET_ENABLED ? "on" : "off");
+  Log::printf("[S2HID] version %s, USB %s (%u mA), CDC %s, NCM %s, MSC %s", FW_VERSION, USB_PRODUCT_NAME,
+              (unsigned)USB_POWER_MA, USB_CDC_ENABLED ? "on" : "off", NET_ENABLED ? "on" : "off", MSC_ENABLED ? "on" : "off");
 }
 
 void loop() {
@@ -38,6 +45,9 @@ void loop() {
   HidPipe::loop();
 #if NET_ENABLED
   NetPipe::loop();
+#endif
+#if MSC_ENABLED
+  StoragePipe::loop();
 #endif
   static uint32_t last = 0;
   if (millis() - last > 60000) {

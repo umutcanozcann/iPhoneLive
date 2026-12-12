@@ -11,7 +11,7 @@
 // Firmware version; can be overridden with a build flag for OTA tests
 // (PLATFORMIO_BUILD_FLAGS=-DFW_VERSION=\"1.0.1\")
 #ifndef FW_VERSION
-#define FW_VERSION "1.2.3"
+#define FW_VERSION "1.3.0"
 #endif
 
 // USB identity and power. bMaxPower is what the host (e.g. an iPhone) budgets for
@@ -21,13 +21,18 @@
 #define USB_POWER_MA          100
 // USB CDC log port. Must be 0 for the USB Ethernet stage (the ESP32-S2 has too few
 // IN endpoints for CDC + HID + NCM); logs stay available at /log over Wi-Fi.
-#define USB_CDC_ENABLED       1
+#define USB_CDC_ENABLED       0
 
 #define HID_TCP_PORT          5555
 
 // USB Ethernet (CDC-NCM) bridged over a UDP tunnel to the PC (lib/NetPipe)
 #define NET_ENABLED           1
 #define NET_UDP_PORT          5556
+
+// USB mass storage backed by a disk image on the PC (lib/StoragePipe). Needs CDC off:
+// HID (1) + NCM (2) + MSC (1) IN endpoints is the S2's limit without CDC.
+#define MSC_ENABLED           1
+#define MSC_TCP_PORT          5557
 
 // Status LED: blinks while joining the Wi-Fi network, off once connected
 // (also off when no network is configured). LOLIN S2 Mini: GPIO15, active high.

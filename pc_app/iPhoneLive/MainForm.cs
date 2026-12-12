@@ -18,7 +18,8 @@ internal sealed class MainForm : Form
     private JsonElement? _info;
     private long _lastFromUsb, _lastToUsb;
     private DateTime _lastRateAt = DateTime.Now;
-    private double _rateIn, _rateOut;
+    private double _rateIn, _rateOut, _usbRate;
+    private long _lastUsbIo;
 
     // controls
     private readonly TextBox _host = new() { Width = 165 };
@@ -34,6 +35,8 @@ internal sealed class MainForm : Form
     private readonly ComboBox _layout = new() { Width = 70, DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly TextBox _noteText = new() { Width = 215 };
     private readonly CheckBox _apiEnabled = new() { Text = "Enable local API", AutoSize = true };
+    private readonly Button _usbBtn = new() { Text = "Attach drive", Width = 96 };
+    private readonly Label _usbStatus = new() { AutoSize = true, MaximumSize = new Size(300, 0) };
     private readonly Label _apiInfo = new() { AutoSize = true, MaximumSize = new Size(300, 0) };
     private readonly ListBox _logBox = new() { Dock = DockStyle.Fill, IntegralHeight = false, HorizontalScrollbar = true };
 
@@ -120,6 +123,16 @@ internal sealed class MainForm : Form
             new Label { AutoSize = true, MaximumSize = new Size(300, 0), ForeColor = Color.DimGray,
                 Text = "Click the screen to focus it. Mouse = pointer and taps, wheel = scroll, keyboard and the " +
                        "Windows key (= Cmd) go to the phone. Needs AssistiveTouch on the iPhone." }));
+
+        // USB drive
+        _usbBtn.Click += async (_, _) => await Try(ToggleUsb);
+        var extract = new Button { Text = "Extract now", Width = 96 };
+        extract.Click += (_, _) => Try(() => AddLog($"USB drive: {_ctl.Usb.ExtractNow()} new file(s)"));
+        var openFiles = new Button { Text = "Open files", Width = 96 };
+        openFiles.Click += (_, _) => { Directory.CreateDirectory(_ctl.Usb.FilesFolder); Process.Start("explorer.exe", _ctl.Usb.FilesFolder); };
+        flow.Controls.Add(Group("USB drive", Row(_usbBtn, extract, openFiles), _usbStatus,
+            new Label { AutoSize = true, MaximumSize = new Size(300, 0), ForeColor = Color.DimGray,
+                Text = "The phone sees a USB drive (Files app). What it saves there is copied to usb_drive\\files in the session folder, logged with SHA-256." }));
 
         // API
         _apiEnabled.Checked = _settings.ApiEnabled;
@@ -223,6 +236,7 @@ internal sealed class MainForm : Form
         if (!_ctl.Bridge.Running) await Try(ToggleBridge);
         if (!_ctl.UxPlay.Running) Try(ToggleUxPlay);
         if (!_ctl.Hid.Connected) await Try(ToggleHid);
+        if (!_ctl.Usb.Connected) await Try(ToggleUsb);
     }
 
     private void StopAll()
@@ -230,6 +244,7 @@ internal sealed class MainForm : Form
         _wantHid = false;
         Try(() => { if (_ctl.Hid.Connected) { _ctl.ReleaseAll("app"); _ctl.Hid.Disconnect(); _ctl.Log.Write("app", "hid-disconnect", ""); } });
         Try(() => { if (_ctl.UxPlay.Running) { _ctl.UxPlay.Stop(); _ctl.Log.Write("app", "uxplay-stop", ""); } });
+        Try(() => { if (_ctl.Usb.Connected) { _ctl.Usb.Disconnect(); _ctl.Log.Write("app", "usb-detach", ""); } });
         Try(() => { if (_ctl.Bridge.Running) { _ctl.Bridge.Stop(); _ctl.Log.Write("app", "bridge-stop", ""); } });
     }
 
@@ -270,6 +285,18 @@ internal sealed class MainForm : Form
         }
         await _ctl.ConnectHidAsync();
         _wantHid = true;
+    }
+
+    private async Task ToggleUsb()
+    {
+        if (_ctl.Usb.Connected)
+        {
+            _ctl.Usb.Disconnect();
+            _ctl.Log.Write("app", "usb-detach", "");
+            return;
+        }
+        await _ctl.Usb.ConnectAsync(_settings.BoardHost, _settings.MscPort, _settings.Password);
+        _ctl.Log.Write("app", "usb-attach", $"{_ctl.Usb.ImagePath} ({_ctl.Usb.Capacity / (1024 * 1024)} MiB)");
     }
 
     private void Screenshot()
@@ -355,6 +382,9 @@ internal sealed class MainForm : Form
             long fin = Interlocked.Read(ref _ctl.Bridge.BytesFromUsb), fout = Interlocked.Read(ref _ctl.Bridge.BytesToUsb);
             _rateIn = (fin - _lastFromUsb) * 8 / dt / 1e6;
             _rateOut = (fout - _lastToUsb) * 8 / dt / 1e6;
+            long usbIo = Interlocked.Read(ref _ctl.Usb.ReadBytes) + Interlocked.Read(ref _ctl.Usb.WriteBytes);
+            _usbRate = (usbIo - _lastUsbIo) / dt / 1048576.0;
+            _lastUsbIo = usbIo;
             _lastFromUsb = fin; _lastToUsb = fout; _lastRateAt = now;
         }
         _bridgeBtn.Text = _ctl.Bridge.Running ? "Stop bridge" : "Start bridge";
@@ -365,6 +395,14 @@ internal sealed class MainForm : Form
             $"uxplay: {(_ctl.UxPlay.Running ? (_view.HasFrame ? $"mirroring {_view.FrameSize.Width}x{_view.FrameSize.Height}" : "waiting for the iPhone") : "off")}\n" +
             $"HID: {(_ctl.Hid.Connected ? "connected" : "off")}";
         _boardStatus.Text = _info is { } i ? BoardText(i) : "Board: not reachable";
+        var usb = _ctl.Usb;
+        _usbBtn.Text = usb.Connected ? "Detach drive" : "Attach drive";
+        _usbStatus.Text = usb.Connected
+            ? $"Attached {usb.Capacity / (1024 * 1024)} MiB  now {_usbRate:F2} MB/s\n" +
+              $"read {Interlocked.Read(ref usb.ReadBytes) / 1048576.0:F1} MB, written {Interlocked.Read(ref usb.WriteBytes) / 1048576.0:F1} MB, " +
+              $"files extracted {Interlocked.Read(ref usb.Extracted)}" +
+              (usb.LastUserFile != null ? $"\nLast file: {Path.GetFileName(usb.LastUserFile)}" : "")
+            : "Not attached (the phone sees no medium)";
     }
 
     private static string BoardText(JsonElement i)

@@ -10,6 +10,7 @@ internal sealed class AppSettings
     public string BoardHost { get; set; } = "s2hid.local";
     public int HidPort { get; set; } = 5555;
     public int NetPort { get; set; } = 5556;
+    public int MscPort { get; set; } = 5557;
     public string PasswordProtected { get; set; } = "";
     public string TapAdapter { get; set; } = "S2HID TAP";
     public string UxPlayPath { get; set; } = "";
