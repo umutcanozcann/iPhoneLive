@@ -10,3 +10,9 @@ Thumbs.db
 # Python bytecode
 __pycache__/
 *.pyc
+
+# .NET build output
+bin/
+obj/
+*.user
+.vs/
