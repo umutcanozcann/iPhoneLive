@@ -46,6 +46,7 @@ Why it exists:
 - [Next: ESP32-P4 + ESP32-C6](#next-esp32-p4--esp32-c6)
 - [Repository layout](#repository-layout)
 - [Third-party software](#third-party-software)
+- [License](#license)
 
 ---
 
@@ -464,3 +465,13 @@ This repository contains only iPhoneLive's own source code and pictures. No thir
 | [TinyUSB](https://github.com/hathach/tinyusb) | MIT |
 
 A firmware binary built from this repository contains those three. Anyone who distributes such a binary must ship their license notices with it. For the LGPL-2.1 part, they must also make the firmware's own sources available, so it can be rebuilt against a changed library; this repository already does that.
+
+---
+
+## License
+
+Copyright (C) 2026 Umut Can ÖZCAN
+
+iPhoneLive (the firmware, the PC program, the tools and the documentation in this repository) is free software. You can redistribute it and/or modify it under the terms of the **GNU General Public License, version 3**, as published by the Free Software Foundation. The full text is in [LICENSE](LICENSE).
+
+It is distributed in the hope that it will be useful, but **without any warranty**, without even the implied warranty of merchantability or fitness for a particular purpose. See the license for details.
