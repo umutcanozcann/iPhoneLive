@@ -56,6 +56,14 @@ internal sealed class ActionLog
     /// <summary>Saves a PNG of the frame, logs it, returns (path, sha256).</summary>
     public (string path, string sha) SaveScreen(Bitmap frame, string source, string label = "")
     {
+        var (path, sha) = SaveFrame(frame, label);
+        Write(source, "screenshot", label ?? "", path, sha);
+        return (path, sha);
+    }
+
+    /// <summary>Saves a PNG of the frame without a log entry (the caller logs it with its action).</summary>
+    public (string path, string sha) SaveFrame(Bitmap frame, string? label)
+    {
         int next;
         lock (_lock) next = _seq + 1;
         var safe = new string((label ?? "").Where(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_').Take(40).ToArray());
@@ -63,7 +71,6 @@ internal sealed class ActionLog
             $"{next:D5}_{DateTime.Now:yyyyMMdd-HHmmss-fff}{(safe.Length > 0 ? "_" + safe : "")}.png");
         frame.Save(path, ImageFormat.Png);
         var sha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
-        Write(source, "screenshot", label ?? "", path, sha);
         return (path, sha);
     }
 }

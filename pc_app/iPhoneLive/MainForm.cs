@@ -59,6 +59,7 @@ internal sealed class MainForm : Form
         _view.Source = () => _ctl.UxPlay.MirrorWindow;
         _view.StartCapture();
         _ctl.Log.Write("app", "session-start", $"iPhoneLive {Application.ProductVersion}");
+        if (_settings.ApiEnabled) Shown += async (_, _) => await Try(ApplyApi);
         AddLog($"session folder: {_ctl.Log.Folder}");
     }
 
@@ -105,6 +106,12 @@ internal sealed class MainForm : Form
         flow.Controls.Add(Group("iPhone",
             Row(Btn("Home", () => _ctl.HomeAsync("user")), Btn("Spotlight", () => _ctl.KeyAsync("user", "cmd+space")),
                 Btn("Esc", () => _ctl.KeyAsync("user", "esc"))),
+            Row(Btn("Scroll-capture", async () =>
+                {
+                    var r = await _ctl.CekAsync("user", 0.5, 0.5, 8, 30, "list");
+                    AddLog($"scroll-capture: {r.Pages} pages, end: {r.End}, repairs {r.Repairs}, {r.Seconds} s");
+                }),
+                Btn("Settled shot", async () => { var r = await _ctl.SettledScreenAsync("user", "screen"); AddLog($"saved {Path.GetFileName(r.Screenshot)}"); })),
             Row(Btn("Screenshot", () => { Screenshot(); return Task.CompletedTask; }),
                 Btn("Release all", () => { _ctl.ReleaseAll("user"); return Task.CompletedTask; }),
                 Btn("Show uxplay", () => { _ctl.UxPlay.RestoreMirror(); return Task.CompletedTask; })),

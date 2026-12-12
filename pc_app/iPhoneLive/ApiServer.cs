@@ -16,14 +16,21 @@ internal sealed class ApiServer : IAsyncDisposable
     public int Port { get; private set; }
     public bool Running => _app != null;
 
-    public record Point(double? X, double? Y, int? Px, int? Py);
-    public record TapReq(double? X, double? Y, int? Px, int? Py, int? Ms);
-    public record ScrollReq(double? X, double? Y, int? Px, int? Py, int N);
-    public record DragReq(double X1, double Y1, double X2, double Y2, int? Ms);
-    public record KeyReq(string Combo);
-    public record TypeReq(string Text, string? Layout);
+    // Optional on every action: Wait = ms to wait for the screen to change (0 = no wait, no
+    // screenshot timing), Stable = wait for a settled screen first, Save = save the settled
+    // screen after the action (default true), Label = file name label.
+    public record TapReq(double? X, double? Y, int? Px, int? Py, int? Ms, int? Wait, bool? Stable, bool? Save, string? Label);
+    public record ScrollReq(double? X, double? Y, int? Px, int? Py, int N, int? Wait, bool? Save, string? Label);
+    public record DragReq(double X1, double Y1, double X2, double Y2, int? Ms, int? Wait, bool? Save, string? Label);
+    public record KeyReq(string Combo, int? Wait, bool? Save, string? Label);
+    public record TypeReq(string Text, string? Layout, int? Wait, bool? Save, string? Label);
+    public record CekReq(double? X, double? Y, int? Px, int? Py, int? N, int? Max, string? Label, bool? Top);
+
+    private static bool IsTrue(string? v) => v is "1" or "true" or "True" or "yes";
     public record NoteReq(string Text);
 
+    private static PhoneController.Options Opt(int? wait, bool? stable, bool? save, string? label, bool defaultStable) =>
+        new(WaitChangeMs: wait ?? 2500, PreStable: stable ?? defaultStable, Save: save ?? true, Label: label);
     public async Task StartAsync(PhoneController ctl, int port, string token)
     {
         await StopAsync();
@@ -68,15 +75,18 @@ internal sealed class ApiServer : IAsyncDisposable
             session = ctl.Log.Folder,
         }));
 
-        app.MapGet("/api/screen", (HttpContext http, bool? save, string? label) =>
+        app.MapGet("/api/screen", async (HttpContext http, string? save, string? settled, string? label) =>
         {
-            if (save == true)
+            if (IsTrue(settled) || IsTrue(save))
             {
-                var saved = ctl.Screenshot("api", label ?? "");
-                if (saved == null) return Results.StatusCode(503);
-                http.Response.Headers["X-Sha256"] = saved.Value.sha;
-                http.Response.Headers["X-Path"] = saved.Value.path;
-                return Results.File(File.ReadAllBytes(saved.Value.path), "image/png");
+                // settled=1: wait until the picture has not moved for 0.4 s, then save it (logged)
+                var r = await ctl.SettledScreenAsync("api", label);
+                if (r.Screenshot == null) return Results.StatusCode(503);
+                http.Response.Headers["X-Sha256"] = r.Sha256;
+                http.Response.Headers["X-Path"] = r.Screenshot;
+                http.Response.Headers["X-Width"] = r.Width.ToString();
+                http.Response.Headers["X-Height"] = r.Height.ToString();
+                return Results.File(File.ReadAllBytes(r.Screenshot), "image/png");
             }
             var s = ctl.ScreenPng();
             if (s == null) return Results.StatusCode(503);
@@ -89,30 +99,37 @@ internal sealed class ApiServer : IAsyncDisposable
         app.MapPost("/api/tap", async (TapReq r) =>
         {
             var (fx, fy) = Pos(r.X, r.Y, r.Px, r.Py);
-            return Results.Json(new { ok = true, seq = await ctl.TapAsync("api", fx, fy) });
+            return Results.Json(await ctl.TapAsync("api", fx, fy, Opt(r.Wait, r.Stable, r.Save, r.Label, true)));
         });
         app.MapPost("/api/long", async (TapReq r) =>
         {
             var (fx, fy) = Pos(r.X, r.Y, r.Px, r.Py);
-            return Results.Json(new { ok = true, seq = await ctl.LongPressAsync("api", fx, fy, r.Ms ?? 800) });
+            return Results.Json(await ctl.LongPressAsync("api", fx, fy, r.Ms ?? 800, Opt(r.Wait, r.Stable, r.Save, r.Label, true)));
         });
         app.MapPost("/api/scroll", async (ScrollReq r) =>
         {
             var (fx, fy) = Pos(r.X, r.Y, r.Px, r.Py);
-            return Results.Json(new { ok = true, seq = await ctl.ScrollAsync("api", fx, fy, r.N) });
+            return Results.Json(await ctl.ScrollAsync("api", fx, fy, r.N, Opt(r.Wait, false, r.Save, r.Label, false)));
         });
         app.MapPost("/api/drag", async (DragReq r) =>
-            Results.Json(new { ok = true, seq = await ctl.DragAsync("api", r.X1, r.Y1, r.X2, r.Y2, r.Ms ?? 400) }));
-        app.MapPost("/api/key", async (KeyReq r) => Results.Json(new { ok = true, seq = await ctl.KeyAsync("api", r.Combo) }));
+            Results.Json(await ctl.DragAsync("api", r.X1, r.Y1, r.X2, r.Y2, r.Ms ?? 400, Opt(r.Wait, true, r.Save, r.Label, true))));
+        app.MapPost("/api/key", async (KeyReq r) =>
+            Results.Json(await ctl.KeyAsync("api", r.Combo, Opt(r.Wait, false, r.Save, r.Label, false))));
         app.MapPost("/api/type", async (TypeReq r) =>
         {
-            var (seq, skipped) = await ctl.TypeAsync("api", r.Text, r.Layout ?? ctl.Settings.TypingLayout);
-            return Results.Json(new { ok = true, seq, skipped });
+            var (res, skipped) = await ctl.TypeAsync("api", r.Text, r.Layout ?? ctl.Settings.TypingLayout,
+                Opt(r.Wait, false, r.Save, r.Label, false));
+            return Results.Json(new { result = res, skipped });
         });
-        app.MapPost("/api/home", async () => Results.Json(new { ok = true, seq = await ctl.HomeAsync("api") }));
+        app.MapPost("/api/home", async (int? wait, bool? save, string? label) =>   // options as query parameters
+            Results.Json(await ctl.HomeAsync("api", Opt(wait, false, save, label, false))));
+        app.MapPost("/api/cek", async (CekReq r) =>
+        {
+            var (fx, fy) = r.X is null && r.Px is null ? (0.5, 0.5) : Pos(r.X, r.Y, r.Px, r.Py);
+            return Results.Json(await ctl.CekAsync("api", fx, fy, r.N ?? 8, Math.Clamp(r.Max ?? 30, 1, 500), r.Label ?? "cek", r.Top ?? false));
+        });
         app.MapPost("/api/release", () => { ctl.ReleaseAll("api"); return Results.Json(new { ok = true }); });
         app.MapPost("/api/note", (NoteReq r) => Results.Json(new { ok = true, seq = ctl.Note("api", r.Text) }));
-
         await app.StartAsync();
         _app = app;
         Port = port;

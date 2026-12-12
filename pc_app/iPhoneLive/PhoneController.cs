@@ -111,16 +111,79 @@ internal sealed class PhoneController : IDisposable
         Log.Write(source, "release-all", "");
     }
 
-    // ---- gestures (UI buttons and the API) ----
-    private async Task<int> Gesture(string source, string action, string parameters, Func<Task> run)
+    // ---- fast layer (ported from the ios-ekran-hid-inceleme skill): every action waits for the
+    // screen to change and settle, then saves the settled screen with its SHA-256 ----
+
+    /// <summary>Result of one action: the settled screen after it and how long the phone took.</summary>
+    public sealed record ActResult(int Seq, string Action, bool Changed, int PreWaitMs, int WaitMs, int DurationMs,
+        string? Screenshot, string? Sha256, int Width, int Height, string? Note = null);
+
+    public sealed record Options(int WaitChangeMs = 2500, bool PreStable = false, bool Save = true, string? Label = null);
+
+    private MirrorView MirrorOrThrow() => View ?? throw new InvalidOperationException("no mirror view");
+
+    /// <summary>Waits until the picture has not moved for <paramref name="stableMs"/> (at most <paramref name="maxMs"/>).</summary>
+    public async Task<int> WaitStableAsync(int stableMs, int maxMs)
     {
-        RequireHid();
+        var v = MirrorOrThrow();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < maxMs && v.StableForMs < stableMs) await Task.Delay(30);
+        return (int)sw.ElapsedMilliseconds;
+    }
+
+    /// <summary>The mirror lags the phone (~1 s): wait for the picture to change, then to settle.
+    /// After a scroll iOS keeps moving the list (inertia), hence a longer settle time.</summary>
+    private async Task<(bool changed, int ms)> WaitChangeAsync(byte[]? before, int timeoutMs, int settleMs)
+    {
+        var v = MirrorOrThrow();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        bool changed = false;
+        long seen = v.FrameSeq;
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            await Task.Delay(50);
+            if (v.FrameSeq == seen) continue;
+            seen = v.FrameSeq;
+            if (MirrorView.ThumbDiff(before, v.CopyThumb()) > 1.0) { changed = true; break; }
+        }
+        await WaitStableAsync(settleMs, 3000);
+        return (changed, (int)sw.ElapsedMilliseconds);
+    }
+
+    private async Task<ActResult> ActAsync(string src, string action, string parameters, Func<Task> run, Options o,
+        int settleMs = 300, bool needsHid = true)
+    {
+        var v = MirrorOrThrow();
+        if (needsHid)
+        {
+            RequireHid();
+            // No blind input: if the mirror is not live, nothing is sent to the phone.
+            if (!v.Live) throw new InvalidOperationException("the mirror is not live - no blind input is sent");
+        }
         await _gesture.WaitAsync();
         try
         {
-            int seq = Log.Write(source, action, parameters);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            int pre = o.PreStable ? await WaitStableAsync(400, 2500) : 0;
+            var before = v.CopyThumb();
             await run();
-            return seq;
+            bool changed = false;
+            int wait = 0;
+            if (o.WaitChangeMs > 0) (changed, wait) = await WaitChangeAsync(before, o.WaitChangeMs, settleMs);
+            string? path = null, sha = null;
+            int w = 0, h = 0;
+            if (o.Save)
+            {
+                using var frame = v.CopyFrame();
+                if (frame != null)
+                {
+                    (path, sha) = Log.SaveFrame(frame, o.Label ?? action);
+                    (w, h) = (frame.Width, frame.Height);
+                }
+            }
+            string extra = o.WaitChangeMs > 0 ? $"; changed={changed} wait={wait}ms" : "";
+            int seq = Log.Write(src, action, parameters + extra, path, sha);
+            return new ActResult(seq, action, changed, pre, wait, (int)sw.ElapsedMilliseconds, path, sha, w, h);
         }
         finally
         {
@@ -128,32 +191,155 @@ internal sealed class PhoneController : IDisposable
         }
     }
 
-    public Task<int> TapAsync(string src, double fx, double fy) =>
-        Gesture(src, "tap", $"x={fx:F4} y={fy:F4}", () => Hid.TapAsync(fx, fy));
+    public Task<ActResult> TapAsync(string src, double fx, double fy, Options? o = null) =>
+        ActAsync(src, "tap", $"x={fx:F4} y={fy:F4}", () => Hid.TapAsync(fx, fy), o ?? new Options(PreStable: true));
 
-    public Task<int> LongPressAsync(string src, double fx, double fy, int ms) =>
-        Gesture(src, "long-press", $"x={fx:F4} y={fy:F4} ms={ms}", () => Hid.TapAsync(fx, fy, holdMs: ms));
+    public Task<ActResult> LongPressAsync(string src, double fx, double fy, int ms, Options? o = null) =>
+        ActAsync(src, "long-press", $"x={fx:F4} y={fy:F4} ms={ms}", () => Hid.TapAsync(fx, fy, holdMs: ms),
+            o ?? new Options(PreStable: true));
 
-    public Task<int> ScrollAsync(string src, double fx, double fy, int notches) =>
-        Gesture(src, "scroll", $"x={fx:F4} y={fy:F4} n={notches}", () => Hid.ScrollAsync(fx, fy, notches));
+    public Task<ActResult> ScrollAsync(string src, double fx, double fy, int notches, Options? o = null) =>
+        ActAsync(src, "scroll", $"x={fx:F4} y={fy:F4} n={notches}", () => Hid.ScrollAsync(fx, fy, notches),
+            o ?? new Options(), settleMs: 800);
 
-    public Task<int> DragAsync(string src, double x1, double y1, double x2, double y2, int ms) =>
-        Gesture(src, "drag", $"({x1:F4},{y1:F4})->({x2:F4},{y2:F4}) ms={ms}", () => Hid.DragAsync(x1, y1, x2, y2, ms));
+    public Task<ActResult> DragAsync(string src, double x1, double y1, double x2, double y2, int ms, Options? o = null) =>
+        ActAsync(src, "drag", $"({x1:F4},{y1:F4})->({x2:F4},{y2:F4}) ms={ms}", () => Hid.DragAsync(x1, y1, x2, y2, ms),
+            o ?? new Options(PreStable: true), settleMs: 800);
 
-    public Task<int> KeyAsync(string src, string combo) =>
-        Gesture(src, "key", combo, () => Hid.KeyComboAsync(combo));
+    public Task<ActResult> KeyAsync(string src, string combo, Options? o = null) =>
+        ActAsync(src, "key", combo, () => Hid.KeyComboAsync(combo), o ?? new Options());
 
-    public async Task<(int seq, string skipped)> TypeAsync(string src, string text, string layout)
+    public async Task<(ActResult result, string skipped)> TypeAsync(string src, string text, string layout, Options? o = null)
     {
         string skipped = "";
-        int seq = await Gesture(src, "type", $"layout={layout} text={text}", async () => skipped = await Hid.TypeAsync(text, layout));
+        var r = await ActAsync(src, "type", $"layout={layout} text={text}",
+            async () => skipped = await Hid.TypeAsync(text, layout), o ?? new Options());
         if (skipped.Length > 0) Log.Write(src, "type-skipped", skipped);
-        return (seq, skipped);
+        return (r, skipped);
     }
 
-    /// <summary>Home: consumer usage AC Home (0x0223). Not yet verified on an iPhone over USB.</summary>
-    public Task<int> HomeAsync(string src) =>
-        Gesture(src, "home", "consumer 0x0223", () => Hid.ConsumerPressAsync(0x0223));
+    /// <summary>Home: consumer usage AC Home (0x0223); verified on an iPhone over USB (12.12.2026).</summary>
+    public Task<ActResult> HomeAsync(string src, Options? o = null) =>
+        ActAsync(src, "home", "consumer 0x0223", () => Hid.ConsumerPressAsync(0x0223), o ?? new Options());
+
+    /// <summary>Waits for a settled screen and saves it (no input).</summary>
+    public Task<ActResult> SettledScreenAsync(string src, string? label) =>
+        ActAsync(src, "screenshot", label ?? "", async () => await WaitStableAsync(400, 3000),
+            new Options(WaitChangeMs: 0, Label: label ?? "screen"), needsHid: false);
+
+    // ---- cek: scroll and capture a whole list without skipping rows ----
+
+    public sealed record CekPage(int Seq, string? Screenshot, string? Sha256, int Shift, double Error, double OverlapRatio, string Note);
+    public sealed record CekResult(bool Ok, string End, int Pages, int Repairs, int LastStep, double Seconds, List<CekPage> PageList);
+
+    /// <summary>Scrolls at (fx, fy) and saves every page. n &gt; 0 scrolls down (next), n &lt; 0 up
+    /// (e.g. chat history). Rules from the skill, with overlap measured on the pictures:
+    /// consecutive pages must share content (else step back half a step and take an extra page,
+    /// smaller steps); two scrolls in a row without movement = end of the list; the step grows
+    /// when pages overlap a lot and shrinks when they barely overlap; wheel notches 60 ms apart
+    /// (iOS accelerates rapid wheel events).</summary>
+    public async Task<CekResult> CekAsync(string src, double fx, double fy, int n, int maxPages, string label, bool fromTop = false)
+    {
+        var v = MirrorOrThrow();
+        RequireHid();
+        if (!v.Live) throw new InvalidOperationException("the mirror is not live - no blind input is sent");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        int dir = n >= 0 ? 1 : -1, step = Math.Max(1, Math.Abs(n)), repairs = 0, still = 0;
+        var pages = new List<CekPage>();
+        string end = "max pages reached";
+        Log.Write(src, "cek-start", $"label={label} x={fx:F4} y={fy:F4} n={n} max={maxPages} fromTop={fromTop}");
+
+        (float[,]? prof, CekPage page) Take(int no, ScrollMatch.Result? m, string note)
+        {
+            using var frame = v.CopyFrame();
+            if (frame == null) return (null, new CekPage(0, null, null, 0, 0, 0, "no frame"));
+            var (path, sha) = Log.SaveFrame(frame, $"{label}_p{no:D3}");
+            var prof = ScrollMatch.Profiles(frame);
+            string p = m == null ? note : $"{note}; shift={m.Shift}px overlap={m.OverlapRatio:P0} err={m.Error:F1} err0={m.ErrorAtZero:F1}";
+            int seq = Log.Write(src, "cek-page", $"{label} page {no}: {p}", path, sha);
+            return (prof, new CekPage(seq, path, sha, m?.Shift ?? 0, m?.Error ?? 0, m?.OverlapRatio ?? 0, note));
+        }
+
+        async Task Scroll(int notches, int direction)
+        {
+            Hid.PointerTo(fx, fy);
+            Hid.Delay(50);
+            for (int i = 0; i < notches; i++) { Hid.Wheel(direction); Hid.Delay(60); }
+            var before = v.CopyThumb();
+            await Hid.SyncAsync();
+            await WaitChangeAsync(before, 2500, 800);
+        }
+
+        ScrollMatch.Result Match(float[,] prev, float[,] next) =>
+            dir > 0 ? ScrollMatch.Compare(prev, next) : ScrollMatch.Compare(next, prev);
+
+        await _gesture.WaitAsync();
+        try
+        {
+            if (fromTop)
+            {
+                // Go to the start of the list first: scroll the other way until nothing moves (twice).
+                int quiet = 0;
+                for (int i = 0; i < 25 && quiet < 2; i++)
+                {
+                    var a = v.CopyThumb();
+                    await Scroll(40, -dir);
+                    quiet = MirrorView.ThumbDiff(a, v.CopyThumb()) < 1.0 ? quiet + 1 : 0;
+                }
+                Log.Write(src, "cek-top", $"{label}: at the start of the list");
+            }
+            await WaitStableAsync(400, 2500);
+            var (prev, first) = Take(1, null, "first page");
+            pages.Add(first);
+            int no = 1;
+            while (no < maxPages && prev != null)
+            {
+                no++;
+                await Scroll(step, dir);
+                using (var probe = v.CopyFrame()) { if (probe == null) { end = "mirror lost"; break; } }
+                var (cur, page) = Take(no, null, $"step {step}");
+                if (cur == null) { end = "mirror lost"; break; }
+                var m = Match(prev, cur);
+                page = page with { Shift = m.Shift, Error = m.Error, OverlapRatio = m.OverlapRatio,
+                    Note = $"step {step}; shift={m.Shift}px overlap={m.OverlapRatio:P0} err={m.Error:F1} err0={m.ErrorAtZero:F1}" };
+                pages.Add(page);
+                if (m.NoMovement)
+                {
+                    // One still page may be the rubber-band of the previous scroll; two mean the end.
+                    if (++still >= 2) { end = "no movement twice (end of list)"; break; }
+                    continue;
+                }
+                still = 0;
+                if (!m.Overlaps)
+                {
+                    // Gap: no shared content. Back half a step, take an in-between page, smaller steps.
+                    repairs++;
+                    int back = Math.Max(1, step / 2);
+                    step = Math.Max(2, step / 2);
+                    await Scroll(back, -dir);
+                    no++;
+                    var (rep, repPage) = Take(no, null, $"GAP repair: {back} notches back");
+                    if (rep == null) { end = "mirror lost"; break; }
+                    var mr = Match(prev, rep);
+                    pages.Add(repPage with { Note = $"GAP repair; shift={mr.Shift}px overlap={mr.OverlapRatio:P0} err={mr.Error:F1}" });
+                    if (!mr.Overlaps && !mr.NoMovement) { end = "GAP could not be repaired - look at the pages (rows may be missing)"; break; }
+                    prev = rep;
+                    continue;
+                }
+                if (m.OverlapRatio > 0.6) step = Math.Min(step + 4, 40);
+                else if (m.OverlapRatio < 0.25) step = Math.Max(2, step - 3);
+                prev = cur;
+            }
+        }
+        finally
+        {
+            _gesture.Release();
+        }
+        double secs = sw.Elapsed.TotalSeconds;
+        bool ok = !end.StartsWith("GAP") && !end.StartsWith("mirror");
+        Log.Write(src, "cek-end", $"{label}: {pages.Count} pages, end: {end}, repairs: {repairs}, last step {step}, {secs:F1} s");
+        return new CekResult(ok, end, pages.Count, repairs, step, Math.Round(secs, 1), pages);
+    }
 
     public int Note(string src, string text) => Log.Write(src, "note", text);
 

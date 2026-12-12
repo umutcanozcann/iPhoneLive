@@ -25,6 +25,54 @@ internal sealed class MirrorView : Control
     public bool HasFrame { get { lock (_frameLock) return _front != null; } }
     public Size FrameSize { get { lock (_frameLock) return _front?.Size ?? Size.Empty; } }
 
+    // ---- screen watch (for "wait until the screen changed / settled") ----
+    public const int ThumbW = 32, ThumbH = 64;
+    private byte[]? _thumb;
+    private long _frameSeq;
+    private long _lastChangeMs = Environment.TickCount64;
+    private long _lastFrameMs;
+
+    /// <summary>Increments with every captured frame.</summary>
+    public long FrameSeq => Interlocked.Read(ref _frameSeq);
+    /// <summary>Milliseconds since the picture last changed noticeably.</summary>
+    public long StableForMs => Environment.TickCount64 - Interlocked.Read(ref _lastChangeMs);
+    /// <summary>True while frames keep arriving (the mirror is live, not just a stale last frame).</summary>
+    public bool Live => HasFrame && Environment.TickCount64 - Interlocked.Read(ref _lastFrameMs) < 1500;
+
+    public byte[]? CopyThumb() { lock (_frameLock) return (byte[]?)_thumb?.Clone(); }
+
+    /// <summary>Mean absolute difference of two thumbnails (0..255); infinity if one is missing.</summary>
+    public static double ThumbDiff(byte[]? a, byte[]? b)
+    {
+        if (a == null || b == null || a.Length != b.Length) return double.PositiveInfinity;
+        long s = 0;
+        for (int i = 0; i < a.Length; i++) s += Math.Abs(a[i] - b[i]);
+        return (double)s / a.Length;
+    }
+
+    private static unsafe byte[] MakeThumb(Bitmap bmp)
+    {
+        var t = new byte[ThumbW * ThumbH];
+        var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+        try
+        {
+            for (int ty = 0; ty < ThumbH; ty++)
+            {
+                byte* row = (byte*)data.Scan0 + (long)(ty * bmp.Height / ThumbH + bmp.Height / (2 * ThumbH)) * data.Stride;
+                for (int tx = 0; tx < ThumbW; tx++)
+                {
+                    byte* p = row + (tx * bmp.Width / ThumbW + bmp.Width / (2 * ThumbW)) * 4;
+                    t[ty * ThumbW + tx] = (byte)((p[0] + 2 * p[1] + p[2]) >> 2);
+                }
+            }
+        }
+        finally
+        {
+            bmp.UnlockBits(data);
+        }
+        return t;
+    }
+
     public event Action<double, double>? PointerMoved;
     public event Action<byte, double, double>? ButtonPressed;
     public event Action<byte, double, double>? ButtonReleased;
@@ -90,7 +138,16 @@ internal sealed class MirrorView : Control
                     Native.PrintWindow(hwnd, hdc, Native.PW_CLIENTONLY_RENDERFULLCONTENT);
                     g.ReleaseHdc(hdc);
                 }
-                lock (_frameLock) (_front, _back) = (_back, _front);
+                var thumb = MakeThumb(_back);
+                lock (_frameLock)
+                {
+                    // Same threshold as the skill: a change of >= 0.4 (mean, 0..255) counts as movement.
+                    if (ThumbDiff(_thumb, thumb) >= 0.4) Interlocked.Exchange(ref _lastChangeMs, Environment.TickCount64);
+                    _thumb = thumb;
+                    (_front, _back) = (_back, _front);
+                }
+                Interlocked.Increment(ref _frameSeq);
+                Interlocked.Exchange(ref _lastFrameMs, Environment.TickCount64);
                 SafeInvalidate();
             }
             int wait = 1000 / Math.Max(1, Fps) - (int)(sw.ElapsedMilliseconds - start);
