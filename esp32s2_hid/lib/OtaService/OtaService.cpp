@@ -6,12 +6,33 @@
 #include <Preferences.h>
 #include <Update.h>
 #include <WiFi.h>
+#include <esp_mac.h>
 #include <esp_ota_ops.h>
 
 namespace {
 WebServer server(80);
 const char *gVersion = "?";
 String gSsid;
+bool gStaEnabled = false;
+bool gLedOn = false;
+uint32_t gLedToggleAt = 0;
+
+void setLed(bool on) {
+  gLedOn = on;
+  digitalWrite(STATUS_LED_PIN, (on == (STATUS_LED_ACTIVE_HIGH != 0)) ? HIGH : LOW);
+}
+
+// Blink while the station link is down, off once connected (or when STA is disabled).
+void updateLed() {
+  if (!gStaEnabled || WiFi.status() == WL_CONNECTED) {
+    if (gLedOn) setLed(false);
+    return;
+  }
+  if ((int32_t)(millis() - gLedToggleAt) >= 0) {
+    setLed(!gLedOn);
+    gLedToggleAt = millis() + STATUS_LED_BLINK_MS;
+  }
+}
 volatile bool gBusy = false;
 bool gRebootPending = false;
 uint32_t gRebootAt = 0;
@@ -159,8 +180,12 @@ namespace OtaService {
 void begin(const char *fwVersion) {
   gVersion = fwVersion;
 
-  uint8_t mac[6];
-  WiFi.macAddress(mac);
+  pinMode(STATUS_LED_PIN, OUTPUT);
+  setLed(false);
+
+  // Read the factory MAC directly: WiFi.macAddress() returns zeros before Wi-Fi starts.
+  uint8_t mac[6] = {0};
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);
   char suf[8];
   snprintf(suf, sizeof(suf), "%02X%02X", mac[4], mac[5]);
   gSsid = String(AP_SSID_PREFIX) + suf;
@@ -175,7 +200,8 @@ void begin(const char *fwVersion) {
   WiFi.setHostname(HOSTNAME);
   WiFi.mode(staSsid.isEmpty() ? WIFI_AP : WIFI_AP_STA);
   WiFi.softAP(gSsid.c_str(), AP_PASSWORD, AP_CHANNEL, 0, 4);
-  if (!staSsid.isEmpty()) {
+  gStaEnabled = !staSsid.isEmpty();
+  if (gStaEnabled) {
     WiFi.setAutoReconnect(true);
     WiFi.begin(staSsid.c_str(), staPass.c_str());  // non-blocking
   }
@@ -194,6 +220,7 @@ void begin(const char *fwVersion) {
 void loop() {
   ArduinoOTA.handle();
   server.handleClient();
+  updateLed();
   if (gRebootPending && (int32_t)(millis() - gRebootAt) >= 0) {
     delay(100);
     ESP.restart();

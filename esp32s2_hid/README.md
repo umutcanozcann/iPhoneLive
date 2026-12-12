@@ -27,6 +27,10 @@ esptool --port COM3 --after watchdog-reset write-flash 0x1000 .pio\build\s2\boot
 
 Endpoints: `/` (admin page, auth), `/info` (JSON), `/version`, `POST /update`, `POST /wifi`, `POST /reboot`.
 
+## Status LED
+GPIO15 (`STATUS_LED_PIN` in `config.h`): blinks while joining the configured Wi-Fi
+network, off once connected. Off as well when no network is configured.
+
 ## Partitions
 `min_spiffs.csv`: otadata + app0/app1 (1920K each) → OTA alternates between the two slots.
 

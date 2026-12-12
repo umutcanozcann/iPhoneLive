@@ -11,8 +11,14 @@
 // Firmware version; can be overridden with a build flag for OTA tests
 // (PLATFORMIO_BUILD_FLAGS=-DFW_VERSION=\"1.0.1\")
 #ifndef FW_VERSION
-#define FW_VERSION "1.0.0"
+#define FW_VERSION "1.0.2"
 #endif
+
+// Status LED: blinks while joining the Wi-Fi network, off once connected
+// (also off when no network is configured). LOLIN S2 Mini: GPIO15, active high.
+#define STATUS_LED_PIN        15
+#define STATUS_LED_ACTIVE_HIGH 1
+#define STATUS_LED_BLINK_MS   250
 
 // The board's own Wi-Fi access point (always on, no internet needed)
 #define AP_SSID_PREFIX "S2HID-"       // last 4 hex digits of the MAC are appended
