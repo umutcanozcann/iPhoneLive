@@ -28,8 +28,37 @@ internal sealed class PhoneController : IDisposable
         UxPlay.Log += m => Message?.Invoke(m);
         // The device that connects to uxplay identifies itself; record it in the session log.
         UxPlay.ClientAddress += addr => Log.Write("app", "mirror-client", $"remote {addr}");
-        UxPlay.DeviceConnected += (name, model, id) => Log.Write("app", "mirror-device", $"name=\"{name}\" model={model} deviceID={id}");
+        UxPlay.DeviceConnected += (name, model, id) =>
+        {
+            Log.Write("app", "mirror-device", $"name=\"{name}\" model={model} deviceID={id}");
+            WriteMirrorDevice(name, model, id);
+        };
         ApplySettings();
+    }
+
+    /// <summary>The device currently mirroring (the one plugged into the board), for other tools:
+    /// %LOCALAPPDATA%\iPhoneLive\mirror_device.json. The ios-ekran-hid-inceleme skill (ESP mode)
+    /// checks it against its list of devices that must never receive input.</summary>
+    public static string MirrorDeviceFile =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "iPhoneLive", "mirror_device.json");
+
+    private static void WriteMirrorDevice(string name, string model, string id)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(MirrorDeviceFile)!);
+            File.WriteAllText(MirrorDeviceFile, System.Text.Json.JsonSerializer.Serialize(new
+            {
+                name,
+                model,
+                deviceID = id,
+                utc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
+            }));
+        }
+        catch
+        {
+            // informational file only
+        }
     }
 
     public void ApplySettings()
