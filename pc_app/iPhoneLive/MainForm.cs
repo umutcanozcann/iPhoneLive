@@ -12,6 +12,8 @@ internal sealed class MainForm : Form
     private readonly MirrorView _view = new() { Dock = DockStyle.Fill };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 500 };
     private int _tick;
+    private bool _wantHid;      // user asked for HID: reconnect if the link drops (e.g. board reboot)
+    private bool _hidRetrying;
     private bool _infoBusy;
     private JsonElement? _info;
     private long _lastFromUsb, _lastToUsb;
@@ -218,6 +220,7 @@ internal sealed class MainForm : Form
 
     private void StopAll()
     {
+        _wantHid = false;
         Try(() => { if (_ctl.Hid.Connected) { _ctl.ReleaseAll("app"); _ctl.Hid.Disconnect(); _ctl.Log.Write("app", "hid-disconnect", ""); } });
         Try(() => { if (_ctl.UxPlay.Running) { _ctl.UxPlay.Stop(); _ctl.Log.Write("app", "uxplay-stop", ""); } });
         Try(() => { if (_ctl.Bridge.Running) { _ctl.Bridge.Stop(); _ctl.Log.Write("app", "bridge-stop", ""); } });
@@ -243,20 +246,23 @@ internal sealed class MainForm : Form
             _ctl.Log.Write("app", "uxplay-stop", "");
             return;
         }
+        _ctl.UxPlay.WriteArguments(_settings.UxPlayArguments);
         _ctl.UxPlay.Start(_settings.ResolvedUxPlayPath);
-        _ctl.Log.Write("app", "uxplay-start", _settings.ResolvedUxPlayPath);
+        _ctl.Log.Write("app", "uxplay-start", $"{_settings.ResolvedUxPlayPath} [{_settings.UxPlayArguments}]");
     }
 
     private async Task ToggleHid()
     {
         if (_ctl.Hid.Connected)
         {
+            _wantHid = false;
             _ctl.ReleaseAll("app");
             _ctl.Hid.Disconnect();
             _ctl.Log.Write("app", "hid-disconnect", "");
             return;
         }
         await _ctl.ConnectHidAsync();
+        _wantHid = true;
     }
 
     private void Screenshot()
@@ -322,6 +328,13 @@ internal sealed class MainForm : Form
     {
         _tick++;
         _ctl.UxPlay.PollMirrorWindow();
+        if (_wantHid && !_ctl.Hid.Connected && !_hidRetrying && _tick % 10 == 0)
+        {
+            _hidRetrying = true;
+            try { await _ctl.ConnectHidAsync(); AddLog("HID reconnected"); }
+            catch (Exception e) { AddLog($"HID reconnect failed: {e.Message}"); }
+            _hidRetrying = false;
+        }
         if (_tick % 4 == 0 && !_infoBusy)
         {
             _infoBusy = true;

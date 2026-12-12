@@ -13,6 +13,8 @@ internal sealed class AppSettings
     public string PasswordProtected { get; set; } = "";
     public string TapAdapter { get; set; } = "S2HID TAP";
     public string UxPlayPath { get; set; } = "";
+    /// <summary>Engine options written to uxplay-windows' arguments.txt before each start.</summary>
+    public string UxPlayArguments { get; set; } = "-n uxplay-windows -nh";
     public string SessionRoot { get; set; } = "";
     public string TypingLayout { get; set; } = "us";
     public int CaptureFps { get; set; } = 30;

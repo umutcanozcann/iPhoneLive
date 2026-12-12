@@ -26,6 +26,9 @@ internal sealed class PhoneController : IDisposable
         Hid.Log += m => Message?.Invoke(m);
         Bridge.Log += m => Message?.Invoke(m);
         UxPlay.Log += m => Message?.Invoke(m);
+        // The device that connects to uxplay identifies itself; record it in the session log.
+        UxPlay.ClientAddress += addr => Log.Write("app", "mirror-client", $"remote {addr}");
+        UxPlay.DeviceConnected += (name, model, id) => Log.Write("app", "mirror-device", $"name=\"{name}\" model={model} deviceID={id}");
         ApplySettings();
     }
 

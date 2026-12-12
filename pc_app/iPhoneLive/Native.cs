@@ -75,6 +75,55 @@ internal static class Native
         public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
     }
 
+    // ---- pseudo console (ConPTY): uxplay only works when it has a console ----
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CreatePipe(out Microsoft.Win32.SafeHandles.SafeFileHandle read,
+        out Microsoft.Win32.SafeHandles.SafeFileHandle write, IntPtr security, int size);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct COORD { public short X, Y; }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern int CreatePseudoConsole(COORD size, Microsoft.Win32.SafeHandles.SafeFileHandle input,
+        Microsoft.Win32.SafeHandles.SafeFileHandle output, uint flags, out IntPtr hpc);
+
+    [DllImport("kernel32.dll")] public static extern void ClosePseudoConsole(IntPtr hpc);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attribute, IntPtr value,
+        IntPtr size, IntPtr prev, IntPtr returnSize);
+
+    [DllImport("kernel32.dll")] public static extern void DeleteProcThreadAttributeList(IntPtr list);
+
+    public const int PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = 0x00020016;
+    public const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000, CREATE_UNICODE_ENVIRONMENT = 0x00000400;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct STARTUPINFO
+    {
+        public int cb;
+        public string? lpReserved, lpDesktop, lpTitle;
+        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public short wShowWindow, cbReserved2;
+        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct STARTUPINFOEX { public STARTUPINFO StartupInfo; public IntPtr lpAttributeList; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PROCESS_INFORMATION { public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId; }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern bool CreateProcess(string? app, System.Text.StringBuilder cmd, IntPtr procAttr, IntPtr threadAttr,
+        bool inherit, uint flags, IntPtr env, string? cwd, ref STARTUPINFOEX si, out PROCESS_INFORMATION pi);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+
     // ---- windows ----
     public delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
 
