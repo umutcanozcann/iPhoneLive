@@ -40,7 +40,10 @@ SemaphoreHandle_t gIoLock = nullptr;  // one user of the socket at a time (worke
 uint32_t gSeq = 0;
 
 std::atomic<uint32_t> gReads{0}, gWrites{0}, gErrors{0}, gReadBytes{0}, gWriteBytes{0};
-std::atomic<bool> gAttachPending{false}, gDetachPending{false}, gEjected{false};
+std::atomic<bool> gAttachPending{false}, gDetachPending{false}, gEjected{false}, gReenumerate{false};
+uint32_t gLastVolume = 0;  // volume id of the image the host has seen since boot (0 = none)
+uint32_t gBlockCount = MSC_BLOCK_COUNT;  // current capacity; the PC may set another one
+std::atomic<bool> gResize{false};
 
 // ---- MSC callbacks (USB task): queue the request and return at once ----
 int32_t queueIo(char type, uint32_t lba, uint32_t offset, uint8_t *buf, uint32_t len) {
@@ -183,15 +186,31 @@ void acceptTask(void *) {
       if (c != '\r') line[n++] = c;
     }
     line[n] = 0;
-    if (strcmp(line, "AUTH " OTA_PASSWORD) != 0) {
+    // "AUTH <password> [volume id in hex]"
+    const char *prefix = "AUTH " OTA_PASSWORD;
+    size_t plen = strlen(prefix);
+    if (strncmp(line, prefix, plen) != 0 || (line[plen] != 0 && line[plen] != ' ')) {
       const char *bad = "ERR auth\n";
       send(fd, bad, strlen(bad), 0);
       close(fd);
       Log::printf("[MSC] rejected a client (bad auth)");
       continue;
     }
+    char *rest = nullptr;
+    uint32_t vol = line[plen] == ' ' ? strtoul(line + plen + 1, &rest, 16) : 0;
+    // optional drive size in blocks (decimal): the PC decides the capacity of its image
+    uint32_t blocks = rest && *rest == ' ' ? strtoul(rest + 1, nullptr, 10) : 0;
+    if (blocks >= 65536 && blocks != gBlockCount) {
+      gBlockCount = blocks;
+      gResize = true;
+    }
+    // A different disk image than the one the host already read in this boot: the host
+    // (iOS) keeps its cached FAT across a medium change of the same size and would write
+    // the new image using the old layout. Re-enumerate USB so it drops the cache.
+    if (vol != 0 && gLastVolume != 0 && vol != gLastVolume) gReenumerate = true;
+    gLastVolume = vol != 0 ? vol : 0xFFFFFFFFu;  // a client without an id: "some image, unknown which"
     char ok[48];
-    snprintf(ok, sizeof(ok), "OK %u %u\n", (unsigned)MSC_BLOCK_COUNT, (unsigned)kBlockSize);
+    snprintf(ok, sizeof(ok), "OK %u %u\n", (unsigned)gBlockCount, (unsigned)kBlockSize);
     send(fd, ok, strlen(ok), 0);
     gClient = fd;
     gAttachPending = true;
@@ -254,16 +273,28 @@ void begin() {
 }
 
 void loop() {
+  // detach before attach: a quick reconnect must end with the medium present
+  if (gDetachPending.exchange(false)) {
+    gMsc->mediaPresent(false);
+    Log::printf("[MSC] medium removed");
+  }
   if (gAttachPending.exchange(false)) {
     gEjected = false;
+    if (gResize.exchange(false)) {
+      gMsc->begin(gBlockCount, kBlockSize);  // READ CAPACITY now reports the PC's size
+      Log::printf("[MSC] capacity %u blocks (%u MiB)", (unsigned)gBlockCount, (unsigned)(gBlockCount / 2048));
+    }
+    if (gReenumerate.exchange(false)) {
+      // Short USB disconnect: the host forgets the old disk (HID and Ethernet blink too).
+      Log::printf("[MSC] different disk image: re-enumerating USB");
+      tud_disconnect();
+      delay(800);
+      tud_connect();
+    }
     gMsc->mediaPresent(true);
     // UNIT ATTENTION "not ready to ready change": the host re-reads the new medium
     tud_msc_set_sense(0, SCSI_SENSE_UNIT_ATTENTION, 0x28, 0x00);
     Log::printf("[MSC] medium present");
-  }
-  if (gDetachPending.exchange(false)) {
-    gMsc->mediaPresent(false);
-    Log::printf("[MSC] medium removed");
   }
   if (gEjected.exchange(false)) Log::printf("[MSC] host ejected the drive");
   // The PC end may vanish while the drive is idle: peek at the socket once a second.

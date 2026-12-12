@@ -130,7 +130,17 @@ internal sealed class MainForm : Form
         extract.Click += (_, _) => Try(() => AddLog($"USB drive: {_ctl.Usb.ExtractNow()} new file(s)"));
         var openFiles = new Button { Text = "Open files", Width = 96 };
         openFiles.Click += (_, _) => { Directory.CreateDirectory(_ctl.Usb.FilesFolder); Process.Start("explorer.exe", _ctl.Usb.FilesFolder); };
-        flow.Controls.Add(Group("USB drive", Row(_usbBtn, extract, openFiles), _usbStatus,
+        var newDrive = new Button { Text = "New drive", Width = 96 };
+        newDrive.Click += (_, _) => Try(() =>
+        {
+            if (_ctl.Usb.Connected) { AddLog("USB drive: detach it first"); return; }
+            if (MessageBox.Show(this, "Start a new, empty USB drive? The current drive image is kept (renamed with the date and time).",
+                    "New drive", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            var kept = _ctl.Usb.NewDrive();
+            _ctl.Log.Write("user", "usb-new-drive", kept == null ? "no previous image" : $"previous image kept as {kept}");
+            AddLog(kept == null ? "USB drive: a new image is created on the next attach" : $"USB drive: previous image kept as {kept}");
+        });
+        flow.Controls.Add(Group("USB drive", Row(_usbBtn, extract, openFiles), Row(newDrive), _usbStatus,
             new Label { AutoSize = true, MaximumSize = new Size(300, 0), ForeColor = Color.DimGray,
                 Text = "The phone sees a USB drive (Files app). What it saves there is copied to usb_drive\\files in the session folder, logged with SHA-256." }));
 

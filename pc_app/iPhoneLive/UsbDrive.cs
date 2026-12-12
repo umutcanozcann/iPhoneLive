@@ -22,17 +22,25 @@ internal sealed class UsbDrive : IDisposable
     private long _lastWriteTicks, _writesSinceExtract;
     private Dictionary<string, Manifest> _manifest = new();
 
+    /// <summary>Session folder part: where extracted files go.</summary>
     public string Folder { get; }
-    public string ImagePath => Path.Combine(Folder, "drive.img");
+    /// <summary>The disk image is kept across sessions (%USERPROFILE%\iPhoneLive\usb_drive): the
+    /// phone caches the drive's FAT and does not notice a new image of the same size, so it
+    /// must keep seeing the same image unless the board re-enumerates USB (see New drive).</summary>
+    public static string ImageFolder => Path.Combine(AppSettings.Folder, "usb_drive");
+    public string ImagePath => Path.Combine(ImageFolder, "drive.img");
     public string FilesFolder => Path.Combine(Folder, "files");
     /// <summary>Files the phone's OS writes by itself (Spotlight index, AppleDouble "._" files, ...).</summary>
     public string SystemFolder => Path.Combine(Folder, "system");
     public string? LastUserFile { get; private set; }
-    private string ManifestPath => Path.Combine(Folder, "extracted.json");
+    private string ManifestPath => Path.Combine(ImageFolder, "extracted.json");
 
     public bool Connected => _cts != null && _tcp?.Connected == true;
     public long Reads, Writes, ReadBytes, WriteBytes, Extracted;
     public long Capacity { get; private set; }
+    /// <summary>Size of a newly created image (the image file is sparse: only what the phone writes takes space).</summary>
+    public long DesiredBytes { get; set; } = 128L * 1024 * 1024 * 1024;
+    public string Format { get; private set; } = "";
     public event Action<string>? Log;
     /// <summary>A file was extracted: relative path, size, SHA-256, destination, FAT modified time, OS file.</summary>
     public event Action<string, long, string, string, DateTime?, bool>? FileExtracted;
@@ -61,7 +69,14 @@ internal sealed class UsbDrive : IDisposable
         var tcp = new TcpClient { NoDelay = true };
         using (var to = new CancellationTokenSource(5000)) await tcp.ConnectAsync(host, port, to.Token);
         var net = tcp.GetStream();
-        await net.WriteAsync(Encoding.ASCII.GetBytes($"AUTH {password}\n"));
+        // The image decides the drive: its volume id (a new id makes the board re-enumerate USB)
+        // and its capacity (the board reports it to the phone). The capacity is read from the
+        // image's boot sector, not the file length: the file grows as the phone writes.
+        var (vol, size, format) = File.Exists(ImagePath) ? DriveImage.Info(ImagePath) : (0u, 0L, "");
+        if (File.Exists(ImagePath) && vol == 0)
+            throw new InvalidOperationException($"cannot read the drive image {ImagePath}");
+        if (vol == 0) { vol = PendingVolumeId(); size = DesiredBytes; format = "exFAT"; }
+        await net.WriteAsync(Encoding.ASCII.GetBytes($"AUTH {password} {vol:X8} {size / 512}\n"));
         string hello = await ReadLineAsync(net);
         var parts = hello.Split(' ');
         if (parts.Length != 3 || parts[0] != "OK")
@@ -69,20 +84,22 @@ internal sealed class UsbDrive : IDisposable
             tcp.Dispose();
             throw new InvalidOperationException($"board refused the drive connection: {hello}");
         }
-        long blocks = long.Parse(parts[1]), blockSize = long.Parse(parts[2]);
-        Capacity = blocks * blockSize;
-        Directory.CreateDirectory(Folder);
+        Capacity = long.Parse(parts[1]) * long.Parse(parts[2]);
+        if (Capacity != size)
+        {
+            tcp.Dispose();
+            throw new InvalidOperationException(
+                $"the board reports {Capacity / 1048576} MiB, the image is {size / 1048576} MiB - board firmware 1.3.1 or newer is needed");
+        }
+        Directory.CreateDirectory(ImageFolder);
         Directory.CreateDirectory(FilesFolder);
         if (!File.Exists(ImagePath))
         {
-            FatImage.Create(ImagePath, Capacity);
-            Log?.Invoke($"USB drive: new FAT32 image {Capacity / (1024 * 1024)} MiB at {ImagePath}");
+            ExFatImage.Create(ImagePath, Capacity, vol);
+            Log?.Invoke($"USB drive: new exFAT drive {Capacity / (1024 * 1024 * 1024)} GiB, volume {vol:X8}; " +
+                        $"the image file grows as the phone writes ({ImagePath})");
         }
-        else if (new FileInfo(ImagePath).Length != Capacity)
-        {
-            tcp.Dispose();
-            throw new InvalidOperationException("existing image has a different size than the board's drive");
-        }
+        Format = format;
         LoadManifest();
         _img = new FileStream(ImagePath, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, 1, FileOptions.RandomAccess);
         _tcp = tcp;
@@ -128,6 +145,8 @@ internal sealed class UsbDrive : IDisposable
                     reply[0] = (byte)'r';
                     if (inRange)
                     {
+                        // past the end of the growing image file the drive reads as zeros
+                        buf.AsSpan(0, len).Clear();
                         lock (_imgLock) RandomAccess.Read(_img!.SafeFileHandle, buf.AsSpan(0, len), pos);
                         BinaryPrimitives.WriteUInt32LittleEndian(reply.AsSpan(8), (uint)len);
                         await _net.WriteAsync(reply, ct);
@@ -228,6 +247,31 @@ internal sealed class UsbDrive : IDisposable
         SaveManifest();
         if (writesAtStart > 0 && count == 0) Log?.Invoke("USB drive: scanned, no new files");
         return count;
+    }
+
+    private uint _pendingVolume;
+
+    /// <summary>Volume id for an image that is about to be created (sent to the board first).</summary>
+    private uint PendingVolumeId()
+    {
+        if (_pendingVolume == 0) _pendingVolume = (uint)Random.Shared.Next(1, int.MaxValue);
+        return _pendingVolume;
+    }
+
+    /// <summary>Starts a fresh, empty drive: the current image and its extraction list are kept
+    /// under a timestamped name. Must be detached. On the next attach the board re-enumerates
+    /// USB (different volume id), so the phone reads the new drive instead of its cache.</summary>
+    public string? NewDrive()
+    {
+        if (Connected) throw new InvalidOperationException("detach the drive first");
+        if (!File.Exists(ImagePath)) return null;
+        string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+        string kept = Path.Combine(ImageFolder, $"drive-{stamp}.img");
+        File.Move(ImagePath, kept);
+        if (File.Exists(ManifestPath)) File.Move(ManifestPath, Path.Combine(ImageFolder, $"extracted-{stamp}.json"));
+        _manifest = new();
+        _pendingVolume = 0;
+        return kept;
     }
 
     private static string SafeRelative(string fatPath)

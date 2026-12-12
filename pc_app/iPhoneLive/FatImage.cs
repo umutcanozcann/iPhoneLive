@@ -15,7 +15,27 @@ internal static class FatImage
 
     // ---------------------------------------------------------------- create
 
-    public static void Create(string path, long totalBytes, string label = "IPHONELIVE")
+    /// <summary>Volume serial of the FAT32 partition in an image (0 if not found).</summary>
+    public static uint VolumeId(string path)
+    {
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var s = new byte[Sector];
+            fs.ReadExactly(s);
+            long start = Encoding.ASCII.GetString(s, 82, 5) == "FAT32" ? 0
+                : BinaryPrimitives.ReadUInt32LittleEndian(s.AsSpan(446 + 8)) * (long)Sector;
+            fs.Position = start;
+            fs.ReadExactly(s);
+            return Encoding.ASCII.GetString(s, 82, 5) == "FAT32" ? BinaryPrimitives.ReadUInt32LittleEndian(s.AsSpan(67)) : 0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    public static void Create(string path, long totalBytes, string label = "IPHONELIVE", uint volumeId = 0)
     {
         long totalSectors = totalBytes / Sector;
         long partSectors = totalSectors - PartStart;
@@ -62,7 +82,7 @@ internal static class FatImage
         BinaryPrimitives.WriteUInt16LittleEndian(bs.AsSpan(50), 6);                 // backup boot
         bs[64] = 0x80;
         bs[66] = 0x29;
-        BinaryPrimitives.WriteUInt32LittleEndian(bs.AsSpan(67), (uint)Random.Shared.Next());
+        BinaryPrimitives.WriteUInt32LittleEndian(bs.AsSpan(67), volumeId != 0 ? volumeId : (uint)Random.Shared.Next(1, int.MaxValue));
         Encoding.ASCII.GetBytes(label.ToUpperInvariant().PadRight(11)[..11]).CopyTo(bs, 71);
         Encoding.ASCII.GetBytes("FAT32   ").CopyTo(bs, 82);
         bs[510] = 0x55; bs[511] = 0xAA;
@@ -105,7 +125,7 @@ internal static class FatImage
     private static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle h, uint code, IntPtr inBuf,
         int inLen, IntPtr outBuf, int outLen, out int returned, IntPtr ov);
 
-    private static void MakeSparse(FileStream fs)
+    public static void MakeSparse(FileStream fs)
     {
         // FSCTL_SET_SPARSE: unwritten ranges take no disk space (a 2 GiB drive costs a few MB)
         DeviceIoControl(fs.SafeFileHandle, 0x000900C4, IntPtr.Zero, 0, IntPtr.Zero, 0, out _, IntPtr.Zero);
@@ -113,9 +133,13 @@ internal static class FatImage
 
     // ---------------------------------------------------------------- read
 
-    public sealed record Entry(string Path, long Size, uint FirstCluster, DateTime? Modified, bool IsDir);
+    public sealed record Entry(string Path, long Size, uint FirstCluster, DateTime? Modified, bool IsDir)
+    {
+        /// <summary>exFAT: the file's clusters are contiguous and not chained in the FAT.</summary>
+        public bool NoFatChain { get; init; }
+    }
 
-    public sealed class Volume
+    public sealed class Volume : IDriveVolume
     {
         private readonly FileStream _fs;
         private readonly long _partOffset;
@@ -136,6 +160,7 @@ internal static class FatImage
             int fats = bs[16];
             uint fatSz = BinaryPrimitives.ReadUInt32LittleEndian(bs.AsSpan(36));
             RootCluster = BinaryPrimitives.ReadUInt32LittleEndian(bs.AsSpan(44));
+            Capacity = partOffset + (long)BinaryPrimitives.ReadUInt32LittleEndian(bs.AsSpan(32)) * Sector;
             _fatOffset = partOffset + (long)reserved * Sector;
             _dataOffset = _fatOffset + (long)fats * fatSz * Sector;
             var fatBytes = new byte[fatSz * Sector];
@@ -144,27 +169,33 @@ internal static class FatImage
             Buffer.BlockCopy(fatBytes, 0, _fat, 0, fatBytes.Length);
         }
 
-        /// <summary>Opens the FAT32 volume in an image (MBR partition or a bare volume).</summary>
-        public static Volume Open(FileStream fs)
+        public long Capacity { get; private set; }
+
+        /// <summary>Opens the FAT32 or exFAT volume in an image (MBR partition or a bare volume).</summary>
+        public static IDriveVolume Open(FileStream fs)
         {
             var s0 = new byte[Sector];
             fs.Position = 0;
             fs.ReadExactly(s0);
+            if (IsExFatBoot(s0)) return new ExFatImage.Volume(fs, 0, s0);
             if (IsFat32Boot(s0)) return new Volume(fs, 0, s0);
             for (int i = 0; i < 4; i++)
             {
                 var pe = s0.AsSpan(446 + 16 * i);
-                if (pe[4] is 0x0B or 0x0C)
+                if (pe[4] is 0x0B or 0x0C or 0x07)
                 {
                     long start = BinaryPrimitives.ReadUInt32LittleEndian(pe.Slice(8)) * (long)Sector;
                     var bs = new byte[Sector];
                     fs.Position = start;
                     fs.ReadExactly(bs);
+                    if (IsExFatBoot(bs)) return new ExFatImage.Volume(fs, start, bs);
                     if (IsFat32Boot(bs)) return new Volume(fs, start, bs);
                 }
             }
-            throw new InvalidDataException("no FAT32 volume in the image (was the drive reformatted?)");
+            throw new InvalidDataException("no FAT32 or exFAT volume in the image (was the drive reformatted?)");
         }
+
+        internal static bool IsExFatBoot(byte[] s) => s[510] == 0x55 && s[511] == 0xAA && Encoding.ASCII.GetString(s, 3, 8) == "EXFAT   ";
 
         private static bool IsFat32Boot(byte[] s) =>
             s[510] == 0x55 && s[511] == 0xAA && Encoding.ASCII.GetString(s, 82, 5) == "FAT32";
