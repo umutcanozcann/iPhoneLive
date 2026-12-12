@@ -4,7 +4,7 @@
 Thumbs.db
 .DS_Store
 
-# Local Claude Code settings
+# Local tool settings
 .claude/settings.local.json
 
 # Python bytecode

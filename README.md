@@ -56,7 +56,7 @@ Why it exists:
 | ![Settings → Ethernet: interface S2HID, address 169.254.106.150](docs/img/phone-ethernet.png) | ![Files: the IPHONELIVE location and its Get Info sheet, exFAT, 137.43 GB](docs/img/phone-usb-drive.png) |
 | **Ethernet:** *Settings → Ethernet* lists the board as interface **S2HID**. It gets a 169.254.x.x link-local address, and AirPlay finds the PC through it. | **USB drive:** *Files → Browse → IPHONELIVE*. Get Info shows **exFAT, 137.43 GB** (128 GiB), with 20.7 MB used after one saved file. |
 
-The keyboard and mouse need no setting on the phone apart from **AssistiveTouch**, which iOS requires before it shows a mouse pointer. Home, Spotlight and typing work with both the Turkish Q and US layouts.
+The keyboard and mouse need no setting on the phone apart from **AssistiveTouch**, which iOS requires before it shows a mouse pointer ([settings](#5-on-the-phone)). Home, Spotlight and typing work with both the Turkish Q and US layouts.
 
 ![Spotlight opened and "Dosyalar" typed through the board's keyboard](docs/img/phone-spotlight.png)
 
@@ -321,6 +321,21 @@ First run:
 1. Enter the board host (`s2hid.local`) and the board password (stored DPAPI-protected), then press **Save**.
 2. Press **Start all**.
 3. On the phone, open **Control Center → Screen Mirroring → uxplay-windows**.
+
+### 5. On the phone
+
+**Pointer:**
+1. Turn on *Settings → Accessibility → Touch → **AssistiveTouch***.
+2. Turn off **Always Show Menu**: the round AssistiveTouch button then hides while the board's pointer is attached, so it does not cover the screen.
+3. Leave **Perform Touch Gestures** on, so clicks act like finger taps.
+
+The board is listed under *Pointer Devices → Devices* as **S2HID**.
+
+![AssistiveTouch settings: AssistiveTouch on, Always Show Menu off, Perform Touch Gestures on, Devices lists S2HID](docs/img/phone-setup-assistivetouch.png)
+
+**Mirroring:** open *Control Center → Screen Mirroring* and choose **uxplay-windows**. The PC is reached through the USB cable (the S2HID Ethernet link), not through Wi-Fi.
+
+![Control Center with Screen Mirroring active, and the Screen Mirroring list with uxplay-windows ticked](docs/img/phone-setup-mirroring.png)
 
 ---
 
