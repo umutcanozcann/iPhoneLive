@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="420" viewBox="0 0 1100 420" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#d98a00"/>
+    </marker>
+  </defs>
+  <rect width="1100" height="420" rx="18" fill="#ffffff"/>
+  <text x="550" y="36" text-anchor="middle" font-size="20" font-weight="700" fill="#1d1d1f">USB drive: the phone sees 128 GiB, the PC stores only what was written</text>
+
+  <g font-size="13" text-anchor="middle">
+    <rect x="20" y="70" width="170" height="120" rx="12" fill="#f5f5f7" stroke="#1d1d1f" stroke-width="2"/>
+    <text x="105" y="100" font-weight="700" font-size="15">iPhone Files</text>
+    <text x="105" y="124">Save to "IPHONELIVE"</text>
+    <text x="105" y="144">SCSI READ/WRITE(10)</text>
+    <text x="105" y="164" fill="#666">512-byte blocks</text>
+
+    <rect x="250" y="70" width="180" height="120" rx="12" fill="#f0eefc" stroke="#5b4bc4" stroke-width="2"/>
+    <text x="340" y="100" font-weight="700" font-size="15">StoragePipe</text>
+    <text x="340" y="124">async MSC callbacks</text>
+    <text x="340" y="144">worker task → TCP 5557</text>
+    <text x="340" y="164" fill="#666">medium only while PC is on</text>
+
+    <rect x="490" y="70" width="180" height="120" rx="12" fill="#fff4e0" stroke="#d98a00" stroke-width="2"/>
+    <text x="580" y="100" font-weight="700" font-size="15">UsbDrive</text>
+    <text x="580" y="124">reads past EOF = zeros</text>
+    <text x="580" y="144">writes extend the file</text>
+    <text x="580" y="164" fill="#666">NTFS sparse file</text>
+
+    <rect x="730" y="70" width="170" height="120" rx="12" fill="#fff" stroke="#d98a00" stroke-width="2"/>
+    <text x="815" y="100" font-weight="700" font-size="15">exFAT reader</text>
+    <text x="815" y="124">after 3 s without writes</text>
+    <text x="815" y="144">walks the directory</text>
+    <text x="815" y="164" fill="#666">never overwrites (vN)</text>
+
+    <rect x="950" y="70" width="130" height="120" rx="12" fill="#1d1d1f"/>
+    <text x="1015" y="100" font-weight="700" font-size="15" fill="#fff">session</text>
+    <text x="1015" y="124" fill="#fff">usb_drive\files</text>
+    <text x="1015" y="144" fill="#fff">usb_drive\system</text>
+    <text x="1015" y="164" fill="#bbb">log + SHA-256</text>
+  </g>
+  <g stroke="#d98a00" stroke-width="3">
+    <line x1="192" y1="130" x2="246" y2="130" marker-start="url(#a)" marker-end="url(#a)"/>
+    <line x1="432" y1="130" x2="486" y2="130" marker-start="url(#a)" marker-end="url(#a)" stroke-dasharray="7 5"/>
+    <line x1="672" y1="130" x2="726" y2="130" marker-end="url(#a)"/>
+    <line x1="902" y1="130" x2="946" y2="130" marker-end="url(#a)"/>
+  </g>
+
+  <!-- size bars -->
+  <text x="40" y="244" font-size="15" font-weight="700" fill="#1d1d1f">drive.img</text>
+  <text x="40" y="272" font-size="13" fill="#333">what the phone sees</text>
+  <rect x="210" y="256" width="850" height="22" rx="5" fill="#fde7c2" stroke="#d98a00"/>
+  <text x="635" y="272" text-anchor="middle" font-size="13" fill="#8a5600">128 GiB exFAT volume (137.43 GB in the iPhone's Get Info)</text>
+  <text x="40" y="312" font-size="13" fill="#333">on disk, new</text>
+  <rect x="210" y="298" width="3" height="22" fill="#d98a00"/>
+  <text x="222" y="314" font-size="13" fill="#8a5600">6.7 MB: boot region, FAT, bitmap, up-case table, root directory</text>
+  <text x="40" y="350" font-size="13" fill="#333">after a 12.6 MB file</text>
+  <rect x="210" y="336" width="6" height="22" fill="#d98a00"/>
+  <text x="226" y="352" font-size="13" fill="#8a5600">28.6 MB (the file + Spotlight index the phone wrote)</text>
+  <text x="550" y="398" text-anchor="middle" font-size="13" fill="#333">The image stays across sessions; a new image (New drive) changes the volume id, and the board re-enumerates USB so iOS drops its cached FAT.</text>
+</svg>

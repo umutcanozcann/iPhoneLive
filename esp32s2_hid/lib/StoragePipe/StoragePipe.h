@@ -1,7 +1,8 @@
 #pragma once
 // USB mass storage whose blocks live on the PC: the USB host (e.g. an iPhone) sees a USB
 // drive; every READ10/WRITE10 is forwarded over an authenticated TCP channel to the PC app,
-// which keeps a disk image in its session folder and extracts the files written to it.
+// which keeps a disk image (%USERPROFILE%\iPhoneLive\usb_drive) and extracts the files
+// written to it into the current session folder.
 // The medium is reported present only while the PC end is connected.
 //
 // TCP port MSC_TCP_PORT, one client. Text handshake, then binary:

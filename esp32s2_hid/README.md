@@ -1,9 +1,14 @@
-# ESP32-S2 USB HID — driven over Wi-Fi, updated over Wi-Fi
+# ESP32-S2 firmware: USB HID, USB Ethernet and USB drive, all bridged over Wi-Fi
 
-PlatformIO project for the ESP32-S2FNR2 (4 MB flash, 2 MB PSRAM). The board shows up
-on USB as a keyboard, a relative mouse, an absolute mouse and a consumer-control
-device; the PC drives it over Wi-Fi. Firmware updates also go over Wi-Fi (OTA, with
-rollback). Next stage: USB Ethernet (NCM) bridged over Wi-Fi to a PC counterpart.
+PlatformIO project for the ESP32-S2FNR2 (4 MB flash, 2 MB PSRAM). On USB the board is a
+composite device:
+- a keyboard, a relative mouse, an absolute mouse and a consumer-control device ([HidPipe](lib/HidPipe/HidPipe.h));
+- a CDC-NCM Ethernet adapter ([NetPipe](lib/NetPipe/NetPipe.h));
+- a mass-storage drive ([StoragePipe](lib/StoragePipe/StoragePipe.h)).
+
+Each function is a pipe to the PC over Wi-Fi; the PC program in [`../pc_app`](../pc_app/iPhoneLive)
+does the rest. Firmware updates also go over Wi-Fi (OTA, with rollback). Overview, pictures
+and measurements: [main README](../README.md).
 
 ## USB HID pipe
 The firmware is a dumb pipe ([lib/HidPipe](lib/HidPipe/HidPipe.h)): the PC sends raw
@@ -49,12 +54,40 @@ Gesture timings are the ones measured over BLE on an iPhone: 150 ms settle befor
 click, 40 ms per wheel notch, 50 ms key hold, 30/30 ms per typed character. In Python:
 `with S2Hid('s2hid.local') as h: h.tap(0.5, 0.5)`.
 
+## USB Ethernet pipe (CDC-NCM)
+[lib/NetPipe](lib/NetPipe/NetPipe.h) uses TinyUSB's NCM class. The board is a wire with no IP
+address on the USB link: every frame from the USB host goes to one authenticated PC peer in a
+UDP datagram (port 5556), and frames from the peer go to the USB host.
+
+```
+PC -> board  'H' <password>   hello (repeated every 5 s by the PC); board answers 'A'
+             'K'              keepalive; the peer is dropped after 30 s of silence
+             'F' <frame>      Ethernet frame for the USB host
+board -> PC  'F' <frame>      Ethernet frame from the USB host
+```
+
+The board's lwIP has no IP reassembly, so PC→board datagrams must stay ≤ 1472 bytes: the PC's
+TAP adapter uses MTU 1400. `-Wl,--wrap` on `netd_*` and `usbd_edpt_xfer` counts NCM control
+requests and transfers; the counters are in `/info` (`ncm_*`, `net_*`).
+PC side: `pc_app` (TapBridge) or [tools/tap_bridge.py](tools/tap_bridge.py);
+loopback load test: [tools/net_loop_test.py](tools/net_loop_test.py).
+
+## USB drive pipe (mass storage)
+[lib/StoragePipe](lib/StoragePipe/StoragePipe.h) presents a drive whose blocks live on the PC
+(TCP port 5557, protocol in the header). READ10/WRITE10 callbacks return "async": a worker
+task forwards the request and completes it with `tud_msc_async_io_done`, so the USB task never
+waits on Wi-Fi. The medium is present only while the PC is connected (UNIT ATTENTION 0x28 on
+attach). The PC sends its image's volume id and size in `AUTH`; the board reports that size to
+the host, and re-enumerates USB when a different image appears in the same boot, so the host
+drops its cached FAT (1.3.1). SYNCHRONIZE CACHE is answered through `-Wl,--wrap=tud_msc_scsi_cb`.
+
 ### USB notes
 - USB is started by the firmware (`ARDUINO_USB_CDC_ON_BOOT=0`) so product name and
   `USB_POWER_MA` (100 mA, what a phone budgets for the accessory) are set first.
-- `USB_CDC_ENABLED` adds a CDC log port. It must be turned off for the USB Ethernet
-  stage: the ESP32-S2 has too few IN endpoints for CDC + HID + NCM. Logs are also
-  served at `/log` (HTTP Basic auth) for when no USB serial port is available.
+- Endpoints: HID (1 IN) + NCM (2 IN) + MSC (1 IN) use all four IN endpoints of the ESP32-S2,
+  so `USB_CDC_ENABLED` (a CDC log port) is 0. Logs are served at `/log` (HTTP Basic auth).
+- From the phone's power alone the board browned out at boot (`reset_reason` 9, and the
+  rollback took the image back); use a camera adapter with its own power input.
 
 ## Setup
 1. Copy `include\secrets.example.h` to `include\secrets.h` and fill it in
@@ -77,7 +110,8 @@ Writing it to `0xe000` also resets otadata, so the board boots `app0`.
   read in 256 KB chunks instead.
 
 ### USB re-flash without buttons
-While this firmware runs, its USB CDC port (e.g. COM10) accepts the 1200-baud touch:
+Only with `USB_CDC_ENABLED 1` (off in the current configuration, see USB notes): while the
+firmware runs, its USB CDC port (e.g. COM10) accepts the 1200-baud touch:
 opening it at 1200 baud and dropping DTR reboots the board into ROM download mode
 (shows up as `303A:0002`, e.g. COM3), then flash as above.
 
@@ -141,5 +175,7 @@ and CDC; relative and absolute mouse (cursor within 1 px of target), Scroll Lock
 wrong password and second client refused, `POST /hid` with and without auth.
 Move + sync round trip over the home network: ~15 ms.
 
-**Not tested yet on an iPhone over USB**: pointer, tap, scroll, keys, Turkish Q layout,
-consumer Home, and running from the phone's power.
+On an iPhone over USB (1.2.x-1.3.1, camera adapter with power): absolute pointer, tap,
+scroll, keys, Turkish Q and US typing, consumer Home; NCM link with a 169.254 address,
+ping 6-16 ms, AirPlay mirroring to uxplay on the PC through the bridge; 128 GiB exFAT drive
+in the Files app, saved files extracted on the PC (~130-170 KB/s).

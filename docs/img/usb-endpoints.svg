@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="330" viewBox="0 0 900 330" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <rect width="900" height="330" rx="18" fill="#ffffff"/>
+  <text x="450" y="36" text-anchor="middle" font-size="20" font-weight="700" fill="#1d1d1f">ESP32-S2 USB: four IN endpoints, four functions to fit</text>
+  <text x="450" y="60" text-anchor="middle" font-size="13" fill="#555">besides control endpoint 0, the full-speed OTG core has 4 IN endpoints; every function below needs at least one</text>
+
+  <g font-size="14">
+    <rect x="60" y="90" width="180" height="96" rx="12" fill="#e8f0fe" stroke="#4a7bd8" stroke-width="2"/>
+    <text x="150" y="122" text-anchor="middle" font-weight="700" fill="#1d3f8a">HID</text>
+    <text x="150" y="146" text-anchor="middle" font-size="12" fill="#333">1 IN (interrupt)</text>
+    <text x="150" y="166" text-anchor="middle" font-size="12" fill="#333">report IDs 1-4</text>
+
+    <rect x="260" y="90" width="180" height="96" rx="12" fill="#e6f6ec" stroke="#2f9e5b" stroke-width="2"/>
+    <text x="350" y="122" text-anchor="middle" font-weight="700" fill="#1c6b3c">CDC-NCM</text>
+    <text x="350" y="146" text-anchor="middle" font-size="12" fill="#333">2 IN (notify + bulk data)</text>
+    <text x="350" y="166" text-anchor="middle" font-size="12" fill="#333">USB Ethernet</text>
+
+    <rect x="460" y="90" width="180" height="96" rx="12" fill="#fff4e0" stroke="#d98a00" stroke-width="2"/>
+    <text x="550" y="122" text-anchor="middle" font-weight="700" fill="#8a5600">MSC</text>
+    <text x="550" y="146" text-anchor="middle" font-size="12" fill="#333">1 IN (bulk)</text>
+    <text x="550" y="166" text-anchor="middle" font-size="12" fill="#333">USB drive</text>
+
+    <rect x="660" y="90" width="180" height="96" rx="12" fill="#f3f3f3" stroke="#aaa" stroke-width="2" stroke-dasharray="6 4"/>
+    <text x="750" y="122" text-anchor="middle" font-weight="700" fill="#999">CDC serial log</text>
+    <text x="750" y="146" text-anchor="middle" font-size="12" fill="#999">would need 2 more IN</text>
+    <text x="750" y="166" text-anchor="middle" font-size="12" fill="#999">→ off; log is at /log</text>
+    <line x1="672" y1="100" x2="828" y2="178" stroke="#d33" stroke-width="3"/>
+  </g>
+
+  <g>
+    <rect x="60" y="214" width="580" height="34" rx="8" fill="#5b4bc4"/>
+    <text x="350" y="236" text-anchor="middle" font-size="14" font-weight="600" fill="#fff">1 + 2 + 1 = 4 IN endpoints: the whole budget</text>
+  </g>
+  <text x="450" y="284" text-anchor="middle" font-size="13" fill="#333">A CDC serial port does not fit next to them: USB is started by the firmware with CDC off</text>
+  <text x="450" y="304" text-anchor="middle" font-size="13" fill="#333">(ARDUINO_USB_CDC_ON_BOOT=0) and logs are read over Wi-Fi. Lifting this limit is one aim of the ESP32-P4 step.</text>
+</svg>
