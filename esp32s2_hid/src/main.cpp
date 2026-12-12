@@ -1,28 +1,41 @@
-// Stage 1: Wi-Fi + OTA base only. HID is added in the next stage.
+// Stage 2: Wi-Fi OTA base + USB HID pipe (keyboard, relative/absolute mouse,
+// consumer control) driven from the PC over Wi-Fi.
 #include <Arduino.h>
+#include <USB.h>
+
+#include "HidPipe.h"
+#include "Log.h"
 #include "OtaService.h"
 #include "config.h"
 
+static USBCDC *gCdc = nullptr;
+
 void setup() {
-  Serial.begin(115200);  // USB CDC (ARDUINO_USB_CDC_ON_BOOT=1)
   OtaService::begin(FW_VERSION);  // always first: recovery path
+
+  // USB is started here (ARDUINO_USB_CDC_ON_BOOT=0) so name and power can be set first.
+  USB.manufacturerName(USB_MANUFACTURER_NAME);
+  USB.productName(USB_PRODUCT_NAME);
+  USB.usbPower(USB_POWER_MA);
+#if USB_CDC_ENABLED
+  gCdc = new USBCDC(0);  // log port; also accepts the 1200-baud touch for USB re-flash
+  gCdc->setTxTimeoutMs(0);
+  gCdc->begin(115200);
+  Log::attach(gCdc);
+#endif
+  HidPipe::begin();
+  USB.begin();
+  Log::printf("[S2HID] version %s, USB %s (%u mA), CDC %s", FW_VERSION, USB_PRODUCT_NAME,
+              (unsigned)USB_POWER_MA, USB_CDC_ENABLED ? "on" : "off");
 }
 
 void loop() {
   OtaService::loop();
+  HidPipe::loop();
   static uint32_t last = 0;
-  if (millis() - last > 10000) {
+  if (millis() - last > 60000) {
     last = millis();
-    Serial.printf("[S2HID] version %s, uptime %lus\n", FW_VERSION, millis() / 1000);
+    Log::printf("[S2HID] version %s, uptime %lus", FW_VERSION, millis() / 1000);
   }
-#ifdef OTA_SELFTEST_HANG
-  // Rollback self-test build only: hang before the image is confirmed. The loop
-  // watchdog resets the board and the bootloader must boot the previous slot.
-  if (millis() > 10000) {
-    Serial.println("[TEST] hanging on purpose");
-    while (true) {
-    }
-  }
-#endif
-  delay(2);
+  delay(1);
 }

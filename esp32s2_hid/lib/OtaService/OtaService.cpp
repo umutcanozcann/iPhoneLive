@@ -1,4 +1,5 @@
 #include "OtaService.h"
+#include "Log.h"
 #include "config.h"
 
 #include <ArduinoOTA.h>
@@ -48,6 +49,8 @@ volatile bool gBusy = false;
 bool gRebootPending = false;
 uint32_t gRebootAt = 0;
 String gUpdateError;
+constexpr int kMaxInfoHooks = 4;
+OtaService::InfoHook gInfoHooks[kMaxInfoHooks] = {};
 
 String runningPartition() {
   const esp_partition_t *p = esp_ota_get_running_partition();
@@ -71,7 +74,7 @@ void markValid(const char *why) {
   if (!gPendingVerify) return;
   if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
     gPendingVerify = false;
-    Serial.printf("[OTA] image marked valid (%s)\n", why);
+    Log::printf("[OTA] image marked valid (%s)\n", why);
   }
 }
 
@@ -96,6 +99,8 @@ String infoJson() {
   s += ",\"ap_clients\":" + String(WiFi.softAPgetStationNum());
   s += ",\"sta_ip\":\"" + (WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("")) + "\"";
   s += ",\"mac\":\"" + WiFi.macAddress() + "\"";
+  for (auto hook : gInfoHooks)
+    if (hook) s += "," + hook();
   s += "}";
   return s;
 }
@@ -131,6 +136,10 @@ void setupWeb() {
   });
   server.on("/version", HTTP_GET, [] { server.send(200, "text/plain", gVersion); });
   server.on("/info", HTTP_GET, [] { server.send(200, "application/json", infoJson()); });
+  server.on("/log", HTTP_GET, [] {
+    if (!checkAuth()) return;
+    server.send(200, "text/plain; charset=utf-8", Log::dump());
+  });
 
   server.on(
       "/update", HTTP_POST,
@@ -155,7 +164,7 @@ void setupWeb() {
           // serving an authenticated upload is proof enough that it works.
           markValid("new upload");
           gBusy = true;
-          Serial.printf("[OTA] HTTP upload started: %s\n", up.filename.c_str());
+          Log::printf("[OTA] HTTP upload started: %s\n", up.filename.c_str());
           if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) gUpdateError = Update.errorString();
         } else if (up.status == UPLOAD_FILE_WRITE) {
           // The whole request is processed inside a single handleClient() call,
@@ -167,7 +176,7 @@ void setupWeb() {
           feedLoopWDT();
           if (gUpdateError.isEmpty()) {
             if (Update.end(true))
-              Serial.printf("[OTA] HTTP upload done: %u bytes\n", up.totalSize);
+              Log::printf("[OTA] HTTP upload done: %u bytes\n", up.totalSize);
             else
               gUpdateError = Update.errorString();
           }
@@ -206,14 +215,14 @@ void setupArduinoOta() {
   ArduinoOTA.onStart([] {
     markValid("new upload");
     gBusy = true;
-    Serial.println("[OTA] espota started");
+    Log::printf("[OTA] espota started");
   });
   // ArduinoOTA also receives the whole image inside one handle() call.
   ArduinoOTA.onProgress([](unsigned int, unsigned int) { feedLoopWDT(); });
-  ArduinoOTA.onEnd([] { Serial.println("[OTA] espota done"); });
+  ArduinoOTA.onEnd([] { Log::printf("[OTA] espota done"); });
   ArduinoOTA.onError([](ota_error_t e) {
     gBusy = false;
-    Serial.printf("[OTA] espota error %u\n", e);
+    Log::printf("[OTA] espota error %u\n", e);
   });
   ArduinoOTA.begin();
 }
@@ -264,7 +273,7 @@ void begin(const char *fwVersion) {
   setupArduinoOta();
   setupWeb();
 
-  Serial.printf("[OTA] AP %s  IP %s  version %s  partition %s  state %s\n", gSsid.c_str(),
+  Log::printf("[OTA] AP %s  IP %s  version %s  partition %s  state %s\n", gSsid.c_str(),
                 WiFi.softAPIP().toString().c_str(), gVersion, runningPartition().c_str(),
                 otaState().c_str());
 }
@@ -281,6 +290,18 @@ void loop() {
 }
 
 bool busy() { return gBusy; }
+
+bool addInfo(InfoHook hook) {
+  for (auto &slot : gInfoHooks) {
+    if (!slot) {
+      slot = hook;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool authorized() { return checkAuth(); }
 WebServer &web() { return server; }
 String apSsid() { return gSsid; }
 

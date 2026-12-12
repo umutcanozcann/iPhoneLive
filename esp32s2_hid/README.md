@@ -1,8 +1,60 @@
-# ESP32-S2 USB HID — Wi-Fi OTA base
+# ESP32-S2 USB HID — driven over Wi-Fi, updated over Wi-Fi
 
-PlatformIO project for the ESP32-S2FNR2 (4 MB flash, 2 MB PSRAM). This stage
-contains only Wi-Fi + OTA. Next stages: USB keyboard/mouse HID and USB Ethernet
-(bridged over Wi-Fi to a counterpart program on the PC).
+PlatformIO project for the ESP32-S2FNR2 (4 MB flash, 2 MB PSRAM). The board shows up
+on USB as a keyboard, a relative mouse, an absolute mouse and a consumer-control
+device; the PC drives it over Wi-Fi. Firmware updates also go over Wi-Fi (OTA, with
+rollback). Next stage: USB Ethernet (NCM) bridged over Wi-Fi to a PC counterpart.
+
+## USB HID pipe
+The firmware is a dumb pipe ([lib/HidPipe](lib/HidPipe/HidPipe.h)): the PC sends raw
+reports and delays, the board replays them with device-side timing, so Wi-Fi jitter
+does not change gesture timing. Key maps and gestures live in the PC client.
+
+| Report ID | Device | Bytes |
+|---|---|---|
+| 1 | keyboard | modifiers, reserved, 6 key codes |
+| 2 | relative mouse | buttons, dx int16, dy int16, wheel int8 |
+| 3 | consumer control | 16-bit usage (0 = release) |
+| 4 | absolute mouse | buttons, x 0..32767, y 0..32767 |
+
+The report map is the one the BLE HID server used on an iPhone (pointer via
+AssistiveTouch). Protocol on TCP port 5555, one client at a time, one command per line:
+
+```
+AUTH <OTA_PASSWORD>     -> OK
+R <id> <hex>            queue a report         D <ms>   queue a delay (0..10000)
+M                       marker; "M <n>" comes back when everything before it ran
+X                       clear the queue, release everything -> OK
+I                       info (JSON)            P        -> PONG
+```
+
+`POST /hid` (HTTP Basic auth) takes the same lines in the body and answers when they
+have run. Safety: held keys/buttons are released when the TCP client disconnects, is
+replaced, or is silent for 15 s with something still held (`HID_HOLD_TIMEOUT_MS`).
+
+### PC client
+[tools/s2hid.py](tools/s2hid.py) (Python 3, no extra packages; password read from `secrets.h`):
+
+```powershell
+python tools\s2hid.py --host s2hid.local info
+python tools\s2hid.py tap 0.5 0.5             # absolute pointer, fractions of the screen
+python tools\s2hid.py long 0.5 0.5 800
+python tools\s2hid.py scroll 0.5 0.5 3        # >0 scrolls content down
+python tools\s2hid.py key cmd+h
+python tools\s2hid.py type "hello" --layout us   # or trq (Turkish Q)
+python tools\s2hid.py release
+```
+
+Gesture timings are the ones measured over BLE on an iPhone: 150 ms settle before a
+click, 40 ms per wheel notch, 50 ms key hold, 30/30 ms per typed character. In Python:
+`with S2Hid('s2hid.local') as h: h.tap(0.5, 0.5)`.
+
+### USB notes
+- USB is started by the firmware (`ARDUINO_USB_CDC_ON_BOOT=0`) so product name and
+  `USB_POWER_MA` (100 mA, what a phone budgets for the accessory) are set first.
+- `USB_CDC_ENABLED` adds a CDC log port. It must be turned off for the USB Ethernet
+  stage: the ESP32-S2 has too few IN endpoints for CDC + HID + NCM. Logs are also
+  served at `/log` (HTTP Basic auth) for when no USB serial port is available.
 
 ## Setup
 1. Copy `include\secrets.example.h` to `include\secrets.h` and fill it in
@@ -42,7 +94,8 @@ python -c "import serial,time; s=serial.Serial(); s.port='COM10'; s.baudrate=120
 - From a browser (including iPhone Safari): `http://<address>/` → user `admin`, password `OTA_PASSWORD`.
 - Fallback: `$env:S2HID_OTA_PASS="..."; pio run -e s2_ota -t upload`
 
-Endpoints: `/` (admin page, auth), `/info` (JSON), `/version`, `POST /update`, `POST /wifi`, `POST /reboot`.
+Endpoints: `/` (admin page, auth), `/info` (JSON), `/version`, `/log` (auth), `POST /update`,
+`POST /wifi`, `POST /reboot`, `POST /hid` (auth).
 
 `/info` reports `version`, `partition` (`app0`/`app1`), `ota_state` and `reset_reason`
 (`esp_reset_reason_t`: 1 power-on, 3 software, 6 task watchdog, ...).
@@ -79,4 +132,14 @@ updatable over Wi-Fi when new HID/Ethernet code is broken.
 - OTA `pending_verify` → `valid` after 30 s.
 - Hang self-test: board fell back from the test image to the previous version (`reset_reason` 6).
 - OTA over the board's own access point (`192.168.4.1`).
-- 1200-baud touch on the firmware's CDC port → ROM download mode → USB re-flash, no buttons.
+- 1200-baud touch on the firmware's CDC port → ROM download mode → USB re-flash, no buttons
+  (tested on 1.0.x, before USB was started by the firmware; not re-tested on 1.1.x).
+
+HID pipe, on a Windows PC (1.1.2): enumerates as keyboard, two mice, consumer control
+and CDC; relative and absolute mouse (cursor within 1 px of target), Scroll Lock toggle,
+500 ms device-side delay (510 ms measured), release on `X` / disconnect / 15 s silence,
+wrong password and second client refused, `POST /hid` with and without auth.
+Move + sync round trip over the home network: ~15 ms.
+
+**Not tested yet on an iPhone over USB**: pointer, tap, scroll, keys, Turkish Q layout,
+consumer Home, and running from the phone's power.
