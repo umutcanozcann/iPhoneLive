@@ -1,10 +1,11 @@
-// Stage 2: Wi-Fi OTA base + USB HID pipe (keyboard, relative/absolute mouse,
-// consumer control) driven from the PC over Wi-Fi.
+// Wi-Fi OTA base + USB HID pipe (keyboard, relative/absolute mouse, consumer
+// control) + USB Ethernet (CDC-NCM) bridged over Wi-Fi, all driven from the PC.
 #include <Arduino.h>
 #include <USB.h>
 
 #include "HidPipe.h"
 #include "Log.h"
+#include "NetPipe.h"
 #include "OtaService.h"
 #include "config.h"
 
@@ -24,14 +25,20 @@ void setup() {
   Log::attach(gCdc);
 #endif
   HidPipe::begin();
+#if NET_ENABLED
+  NetPipe::begin();
+#endif
   USB.begin();
-  Log::printf("[S2HID] version %s, USB %s (%u mA), CDC %s", FW_VERSION, USB_PRODUCT_NAME,
-              (unsigned)USB_POWER_MA, USB_CDC_ENABLED ? "on" : "off");
+  Log::printf("[S2HID] version %s, USB %s (%u mA), CDC %s, NCM %s", FW_VERSION, USB_PRODUCT_NAME,
+              (unsigned)USB_POWER_MA, USB_CDC_ENABLED ? "on" : "off", NET_ENABLED ? "on" : "off");
 }
 
 void loop() {
   OtaService::loop();
   HidPipe::loop();
+#if NET_ENABLED
+  NetPipe::loop();
+#endif
   static uint32_t last = 0;
   if (millis() - last > 60000) {
     last = millis();

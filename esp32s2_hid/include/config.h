@@ -11,7 +11,7 @@
 // Firmware version; can be overridden with a build flag for OTA tests
 // (PLATFORMIO_BUILD_FLAGS=-DFW_VERSION=\"1.0.1\")
 #ifndef FW_VERSION
-#define FW_VERSION "1.1.2"
+#define FW_VERSION "1.2.3"
 #endif
 
 // USB identity and power. bMaxPower is what the host (e.g. an iPhone) budgets for
@@ -24,6 +24,10 @@
 #define USB_CDC_ENABLED       1
 
 #define HID_TCP_PORT          5555
+
+// USB Ethernet (CDC-NCM) bridged over a UDP tunnel to the PC (lib/NetPipe)
+#define NET_ENABLED           1
+#define NET_UDP_PORT          5556
 
 // Status LED: blinks while joining the Wi-Fi network, off once connected
 // (also off when no network is configured). LOLIN S2 Mini: GPIO15, active high.

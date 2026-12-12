@@ -419,8 +419,9 @@ void begin() {
 
 void loop() {
   serviceTcp();
+  uint32_t last = gLastActivity;  // read before millis(): the TX task may update it in between
   if (gHeld && gQueue && uxQueueMessagesWaiting(gQueue) == 0 &&
-      millis() - gLastActivity > HID_HOLD_TIMEOUT_MS) {
+      (int32_t)(millis() - last) > HID_HOLD_TIMEOUT_MS) {
     releaseAll("hold timeout");
     gLastActivity = millis();
   }
