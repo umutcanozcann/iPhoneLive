@@ -43,6 +43,8 @@ internal sealed class MainForm : Form
     public MainForm()
     {
         Text = "iPhoneLive";
+        using (var ico = typeof(MainForm).Assembly.GetManifestResourceStream("IPhoneLive.app.ico"))
+            if (ico != null) Icon = new Icon(ico);
         Width = 1300;
         Height = 950;
         StartPosition = FormStartPosition.CenterScreen;

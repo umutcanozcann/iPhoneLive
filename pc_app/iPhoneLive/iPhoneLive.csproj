@@ -13,12 +13,18 @@
     <Version>0.1.0</Version>
     <Product>iPhoneLive</Product>
     <Description>Mirror and control an iPhone through an ESP32-S2 (USB HID + USB Ethernet over Wi-Fi)</Description>
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <ItemGroup>
     <!-- local HTTP API for automation (Kestrel, part of the shared framework) -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- window / taskbar icon, the same file as the exe icon -->
+    <EmbeddedResource Include="app.ico" LogicalName="IPhoneLive.app.ico" />
   </ItemGroup>
 
 </Project>
