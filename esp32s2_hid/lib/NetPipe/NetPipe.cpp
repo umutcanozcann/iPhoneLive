@@ -3,6 +3,7 @@
 #include <WiFi.h>
 #include <esp_mac.h>
 #include <lwip/sockets.h>
+#include <esp_timer.h>
 
 #include <atomic>
 
@@ -79,12 +80,22 @@ void tryXmitFn(void *param) {
   xSemaphoreGive(gTxTry);
 }
 
-// UDP task: hand one frame to the USB task and wait until it is sent or dropped.
+// Frames to the USB host that could not be handed over quickly (the host was not taking them).
+std::atomic<uint32_t> gUsbTxSlow{0}, gUsbTxMaxMs{0}, gUpSendMaxUs{0};
+uint32_t gStallStart = 0;   // millis() when frames to the host started to be dropped (0 = none)
+uint32_t gStallDrops = 0;
+
+// UDP task: hand one frame to the USB task; give up after kTxBudgetMs and drop it.
+// It used to wait up to 50 x 500 ms per frame when the host stopped taking frames: the UDP
+// task then stopped reading its socket, received datagrams piled up in the Wi-Fi receive
+// buffers, and the board went deaf on Wi-Fi (HID TCP and the tunnel hellos stalled too).
+constexpr uint32_t kTxBudgetMs = 20;
 void xmitToUsb(const uint8_t *frame, uint16_t len) {
   if (!tud_mounted()) {
     gUsbTxDropped++;
     return;
   }
+  uint32_t t0 = millis();
   memcpy(gTx.buf, frame, len);
   gTx.len = len;
   gTx.sent = false;
@@ -92,16 +103,30 @@ void xmitToUsb(const uint8_t *frame, uint16_t len) {
   // Keep at most one try queued in the USB task: a full usbd event queue would block the
   // USB task on its own queue (usbd_defer_func waits forever when not called from an ISR).
   xSemaphoreTake(gTxTry, 0);  // clear a stale give
-  for (int i = 0; i < 50 && !gTx.sent; i++) {
+  while (!gTx.sent && millis() - t0 < kTxBudgetMs) {
     usbd_defer_func(tryXmitFn, (void *)(uintptr_t)gen, false);
-    if (xSemaphoreTake(gTxTry, pdMS_TO_TICKS(500)) != pdTRUE) break;  // USB task stuck
+    if (xSemaphoreTake(gTxTry, pdMS_TO_TICKS(kTxBudgetMs)) != pdTRUE) break;  // USB task busy/stuck
     if (!gTx.sent) vTaskDelay(1);
   }
+  uint32_t took = millis() - t0;
+  if (took > gUsbTxMaxMs) gUsbTxMaxMs = took;
   if (gTx.sent) {
     gUsbTxFrames++;
     gUsbTxBytes += len;
+    if (gStallStart) {
+      Log::printf("[NET] host takes frames again after %lu ms (%lu frames dropped)",
+                  (unsigned long)(millis() - gStallStart), (unsigned long)gStallDrops);
+      gStallStart = 0;
+    }
   } else {
     gUsbTxDropped++;
+    gUsbTxSlow++;
+    if (!gStallStart) {
+      gStallStart = t0 ? t0 : 1;
+      gStallDrops = 0;
+      Log::printf("[NET] host not taking frames: dropping (waited %lu ms)", (unsigned long)took);
+    }
+    gStallDrops++;
   }
 }
 
@@ -212,6 +237,9 @@ String infoFields() {
   s += ",\"net_usb_tx_frames\":" + String(gUsbTxFrames.load());
   s += ",\"net_usb_tx_bytes\":" + String(gUsbTxBytes.load());
   s += ",\"net_usb_tx_dropped\":" + String(gUsbTxDropped.load());
+  s += ",\"net_usb_tx_slow\":" + String(gUsbTxSlow.load());
+  s += ",\"net_usb_tx_max_ms\":" + String(gUsbTxMaxMs.load());
+  s += ",\"net_up_send_max_us\":" + String(gUpSendMaxUs.load());
   s += ",\"net_udp_rejected\":" + String(gUdpRejected.load());
   s += ",\"net_host_mac\":\"" + String(gMacStr) + "\"";
   return s;
@@ -233,7 +261,10 @@ extern "C" bool tud_network_recv_cb(const uint8_t *src, uint16_t size) {
     portEXIT_CRITICAL(&gPeerMux);
     gUpBuf[0] = 'F';
     memcpy(gUpBuf + 1, src, size);
+    int64_t t0 = esp_timer_get_time();
     sent = sendto(gSock, gUpBuf, size + 1, MSG_DONTWAIT, (sockaddr *)&peer, sizeof(peer)) >= 0;
+    uint32_t us = (uint32_t)(esp_timer_get_time() - t0);  // runs in the USB task: must stay short
+    if (us > gUpSendMaxUs) gUpSendMaxUs = us;
   }
   if (!sent) gUsbRxDropped++;
   // The frame was copied; ask for the next one once this callback has returned.
