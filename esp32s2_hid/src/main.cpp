@@ -3,6 +3,7 @@
 // disk image on the PC, all driven from the PC.
 #include <Arduino.h>
 #include <USB.h>
+#include <WiFi.h>
 
 #include "HidPipe.h"
 #include "Log.h"
@@ -50,9 +51,11 @@ void loop() {
   StoragePipe::loop();
 #endif
   static uint32_t last = 0;
-  if (millis() - last > 60000) {
+  // Every 5 min (the RAM log is only 4 KB: keep room for events); RSSI shows a fading link.
+  if (millis() - last > 300000) {
     last = millis();
-    Log::printf("[S2HID] version %s, uptime %lus", FW_VERSION, millis() / 1000);
+    Log::printf("[S2HID] version %s, uptime %lus, rssi %d", FW_VERSION, millis() / 1000,
+                WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0);
   }
   delay(1);
 }

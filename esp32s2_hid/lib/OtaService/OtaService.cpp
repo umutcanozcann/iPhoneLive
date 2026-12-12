@@ -84,6 +84,31 @@ bool checkAuth() {
   return false;
 }
 
+// Station link history: a short Wi-Fi outage stalls every pipe at once, so keep evidence.
+volatile uint32_t gStaDisconnects = 0;
+volatile uint8_t gStaLastReason = 0;
+volatile uint32_t gStaLastDropMs = 0;
+
+void onWifiEvent(arduino_event_id_t event, arduino_event_info_t info) {
+  switch (event) {
+    case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
+      gStaDisconnects = gStaDisconnects + 1;
+      gStaLastReason = info.wifi_sta_disconnected.reason;
+      gStaLastDropMs = millis();
+      Log::printf("[WIFI] station disconnected, reason %u, rssi %d", info.wifi_sta_disconnected.reason,
+                  info.wifi_sta_disconnected.rssi);
+      break;
+    case ARDUINO_EVENT_WIFI_STA_CONNECTED:
+      Log::printf("[WIFI] station connected, channel %u", info.wifi_sta_connected.channel);
+      break;
+    case ARDUINO_EVENT_WIFI_STA_GOT_IP:
+      Log::printf("[WIFI] got IP %s", IPAddress(info.got_ip.ip_info.ip.addr).toString().c_str());
+      break;
+    default:
+      break;
+  }
+}
+
 String infoJson() {
   String s = "{";
   s += "\"version\":\"" + String(gVersion) + "\"";
@@ -98,6 +123,11 @@ String infoJson() {
   s += ",\"ap_ip\":\"" + WiFi.softAPIP().toString() + "\"";
   s += ",\"ap_clients\":" + String(WiFi.softAPgetStationNum());
   s += ",\"sta_ip\":\"" + (WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("")) + "\"";
+  s += ",\"sta_rssi\":" + String(WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0);
+  s += ",\"sta_channel\":" + String(WiFi.channel());
+  s += ",\"sta_disconnects\":" + String(gStaDisconnects);
+  s += ",\"sta_last_reason\":" + String(gStaLastReason);
+  s += ",\"sta_last_drop_s\":" + String(gStaLastDropMs / 1000);
   s += ",\"mac\":\"" + WiFi.macAddress() + "\"";
   for (auto hook : gInfoHooks)
     if (hook) s += "," + hook();
@@ -257,6 +287,7 @@ void begin(const char *fwVersion) {
   p.end();
 
   WiFi.persistent(false);
+  WiFi.onEvent(onWifiEvent);
   WiFi.setHostname(HOSTNAME);
   WiFi.mode(staSsid.isEmpty() ? WIFI_AP : WIFI_AP_STA);
   WiFi.softAP(gSsid.c_str(), AP_PASSWORD, AP_CHANNEL, 0, 4);

@@ -14,6 +14,7 @@ internal sealed class MirrorView : Control
     private volatile bool _running;
     private RectangleF _imageRect;
     private long _lastMoveTicks;
+    private int _wheelRemainder;
     private IntPtr _hook;
     private Native.LowLevelKeyboardProc? _hookProc;  // kept alive while hooked
 
@@ -234,7 +235,11 @@ internal sealed class MirrorView : Control
     {
         base.OnMouseWheel(e);
         if (!ToFraction(e.Location, out var fx, out var fy)) return;
-        int notches = -e.Delta / 120;  // wheel down -> content down (+1 on iOS)
+        // Precision wheels and touchpads send less than 120 per event: add them up, one notch
+        // per 120 (dividing each event alone dropped them all).
+        _wheelRemainder += -e.Delta;   // wheel down -> content down (+1 on iOS)
+        int notches = _wheelRemainder / 120;
+        _wheelRemainder -= notches * 120;
         if (notches != 0) Wheeled?.Invoke(notches, fx, fy);
     }
 

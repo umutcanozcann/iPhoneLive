@@ -358,7 +358,7 @@ Base URL `http://127.0.0.1:8765/api/`; every request needs `Authorization: Beare
 | POST | `/tap` | `x,y` or `px,py` | tap |
 | POST | `/long` | `x,y`, `ms` (800) | long press |
 | POST | `/scroll` | `x,y`, `n` | wheel notches (> 0 scrolls content down) |
-| POST | `/drag` | `x1,y1,x2,y2`, `ms` | swipe |
+| POST | `/drag` | `x1,y1,x2,y2`, `ms`, `fling` | pressed drag; `fling: true` releases while moving (page swipe on the home screen) |
 | POST | `/key` | `combo` e.g. `cmd+space`, `enter`, `esc` | key combination |
 | POST | `/type` | `text`, `layout` (`trq`/`us`) | type text; returns characters it could not type |
 | POST | `/home` | `?wait=&label=` | Home button |

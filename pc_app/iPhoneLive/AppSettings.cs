@@ -15,7 +15,11 @@ internal sealed class AppSettings
     public string TapAdapter { get; set; } = "S2HID TAP";
     public string UxPlayPath { get; set; } = "";
     /// <summary>Engine options written to uxplay-windows' arguments.txt before each start.</summary>
-    public string UxPlayArguments { get; set; } = "-n uxplay-windows -nh";
+    /// "-reset 60": the AirPlay session survives 60 s without the phone's feedback (uxplay's
+    /// default 15 s ended mirroring after a short Wi-Fi outage between the board and the router).
+    public string UxPlayArguments { get; set; } = DefaultUxPlayArguments;
+    public const string DefaultUxPlayArguments = "-n uxplay-windows -nh -reset 60";
+    private const string OldDefaultUxPlayArguments = "-n uxplay-windows -nh";
     public string SessionRoot { get; set; } = "";
     public string TypingLayout { get; set; } = "us";
     public int CaptureFps { get; set; } = 30;
@@ -79,7 +83,11 @@ internal sealed class AppSettings
                 File.Copy(OldFilePath, FilePath);
             }
             if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
+            {
+                var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
+                if (s.UxPlayArguments == OldDefaultUxPlayArguments) s.UxPlayArguments = DefaultUxPlayArguments;  // untouched old default
+                return s;
+            }
         }
         catch
         {

@@ -318,12 +318,68 @@ bool clientAlive() {
   return true;
 }
 
+// A second connection while the current client still looks alive. After a Wi-Fi outage
+// the old socket can stay half-open on the board for ever (the PC's FIN/RST was lost), so
+// refusing newcomers locked the PC out: instead the newcomer waits here, and if it
+// authenticates within kPendingAuthMs it replaces the old client.
+WiFiClient gPendingClient;
+bool gHasPending = false;
+String gPendingLine;
+uint32_t gPendingSince = 0;
+constexpr uint32_t kPendingAuthMs = 5000;
+
+void servicePending() {
+  if (!gHasPending) return;
+  while (gPendingClient.available()) {
+    char c = gPendingClient.read();
+    if (c == '\r') continue;
+    if (c != '\n') {
+      if (gPendingLine.length() < 200) gPendingLine += c;
+      continue;
+    }
+    if (gPendingLine == String("AUTH ") + OTA_PASSWORD) {
+      if (gHasClient) dropClient("replaced by an authenticated client");
+      gClient = gPendingClient;
+      gHasClient = true;
+      gAuthed = true;
+      gClient.setNoDelay(true);
+      gClient.print("OK\n");
+      Log::printf("[HID] client connected and authenticated %s (replaced the old one)",
+                  gClient.remoteIP().toString().c_str());
+    } else {
+      gPendingClient.print("ERR auth\n");
+      gPendingClient.stop();
+      Log::printf("[HID] second client refused (bad auth)");
+    }
+    gPendingClient = WiFiClient();
+    gHasPending = false;
+    gPendingLine = "";
+    return;
+  }
+  if (millis() - gPendingSince > kPendingAuthMs || !gPendingClient.connected()) {
+    gPendingClient.print("ERR busy\n");
+    gPendingClient.stop();
+    gPendingClient = WiFiClient();
+    gHasPending = false;
+    gPendingLine = "";
+  }
+}
+
 void serviceTcp() {
   if (gServer.hasClient()) {
     WiFiClient incoming = gServer.accept();
     if (clientAlive()) {
-      incoming.print("ERR busy\n");
-      incoming.stop();
+      if (gHasPending) {
+        incoming.print("ERR busy\n");
+        incoming.stop();
+      } else {
+        gPendingClient = incoming;
+        gPendingClient.setNoDelay(true);
+        gHasPending = true;
+        gPendingLine = "";
+        gPendingSince = millis();
+        Log::printf("[HID] second client %s, waiting for its AUTH", gPendingClient.remoteIP().toString().c_str());
+      }
     } else {
       if (gHasClient) dropClient("replaced by new client");
       gClient = incoming;
@@ -335,6 +391,7 @@ void serviceTcp() {
       Log::printf("[HID] client connected %s", gClient.remoteIP().toString().c_str());
     }
   }
+  servicePending();
   if (!gHasClient) return;
   if (!clientAlive()) {
     dropClient("disconnected");

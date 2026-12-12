@@ -19,6 +19,10 @@ internal sealed class PhoneController : IDisposable
 
     public event Action<string>? Message;
     private readonly SemaphoreSlim _gesture = new(1, 1);  // one gesture at a time
+    // uxplay lines about the AirPlay session itself (connect, feedback gaps, lost connection)
+    private static readonly System.Text.RegularExpressions.Regex UxPlayLinkLine = new(
+        @"ERROR|feedback|lost connection|Removing connection|Connection closed|Accepted|connection request|mirror",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     public PhoneController(AppSettings settings)
     {
@@ -37,9 +41,15 @@ internal sealed class PhoneController : IDisposable
             Log.Write("app", system ? "usb-system-file" : "usb-file", $"\"{e.Path}\" size={e.Size}{when}", dest, sha);
             if (!system) Message?.Invoke($"Received from the phone: {Path.GetFileName(dest)} ({e.Size / 1048576.0:F1} MB) -> {dest}");
         };
-        Hid.Log += m => Message?.Invoke(m);
-        Bridge.Log += m => Message?.Invoke(m);
-        UxPlay.Log += m => Message?.Invoke(m);
+        // Link problems also go to the session log: until now they were only on screen, and a
+        // drop of mirroring or HID could not be reconstructed afterwards.
+        Hid.Log += m => { Message?.Invoke(m); Log.Write("app", "hid-event", m); };
+        Bridge.Log += m => { Message?.Invoke(m); Log.Write("app", "bridge-event", m); };
+        UxPlay.Log += m =>
+        {
+            Message?.Invoke(m);
+            if (UxPlayLinkLine.IsMatch(m)) Log.Write("app", "uxplay-event", m);
+        };
         // The device that connects to uxplay identifies itself; record it in the session log.
         UxPlay.ClientAddress += addr => Log.Write("app", "mirror-client", $"remote {addr}");
         UxPlay.DeviceConnected += (name, model, id) =>
@@ -106,8 +116,7 @@ internal sealed class PhoneController : IDisposable
     public void LiveWheel(int notches, double fx, double fy)
     {
         if (!Hid.Connected) return;
-        Hid.PointerTo(fx, fy);
-        Hid.Wheel(notches);
+        Hid.WheelPaced(fx, fy, notches);
         Log.Write("user", "wheel", $"n={notches} x={fx:F4} y={fy:F4}");
     }
 
@@ -216,8 +225,8 @@ internal sealed class PhoneController : IDisposable
         ActAsync(src, "scroll", $"x={fx:F4} y={fy:F4} n={notches}", () => Hid.ScrollAsync(fx, fy, notches),
             o ?? new Options(), settleMs: 800);
 
-    public Task<ActResult> DragAsync(string src, double x1, double y1, double x2, double y2, int ms, Options? o = null) =>
-        ActAsync(src, "drag", $"({x1:F4},{y1:F4})->({x2:F4},{y2:F4}) ms={ms}", () => Hid.DragAsync(x1, y1, x2, y2, ms),
+    public Task<ActResult> DragAsync(string src, double x1, double y1, double x2, double y2, int ms, Options? o = null, bool fling = false) =>
+        ActAsync(src, fling ? "swipe" : "drag", $"({x1:F4},{y1:F4})->({x2:F4},{y2:F4}) ms={ms}", () => Hid.DragAsync(x1, y1, x2, y2, ms, fling),
             o ?? new Options(PreStable: true), settleMs: 800);
 
     public Task<ActResult> KeyAsync(string src, string combo, Options? o = null) =>

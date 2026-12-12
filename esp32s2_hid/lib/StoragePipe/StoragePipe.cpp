@@ -166,14 +166,11 @@ void acceptTask(void *) {
       vTaskDelay(pdMS_TO_TICKS(100));
       continue;
     }
-    if (gClient >= 0) {
-      const char *busy = "ERR busy\n";
-      send(fd, busy, strlen(busy), 0);
-      close(fd);
-      continue;
-    }
+    // A connection while another PC end exists is not refused before it has authenticated:
+    // after a Wi-Fi outage the old socket can stay half-open here for ever (see below).
     timeval tv{MSC_IO_TIMEOUT_MS / 1000, (MSC_IO_TIMEOUT_MS % 1000) * 1000};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));  // a stuck peer must not block send()
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     // text handshake: AUTH <password>
@@ -195,6 +192,20 @@ void acceptTask(void *) {
       close(fd);
       Log::printf("[MSC] rejected a client (bad auth)");
       continue;
+    }
+    if (gClient >= 0) {
+      // An authenticated PC end replaces the old one (whose FIN/RST may have been lost in a
+      // Wi-Fi outage, leaving it half-open). Wait for the worker to finish its request.
+      if (xSemaphoreTake(gIoLock, pdMS_TO_TICKS(2 * MSC_IO_TIMEOUT_MS + 1000)) == pdTRUE) {
+        dropClient("replaced by an authenticated client");
+        xSemaphoreGive(gIoLock);
+      } else {
+        const char *busy = "ERR busy\n";
+        send(fd, busy, strlen(busy), 0);
+        close(fd);
+        Log::printf("[MSC] new PC end refused: old one is stuck in a request");
+        continue;
+      }
     }
     char *rest = nullptr;
     uint32_t vol = line[plen] == ' ' ? strtoul(line + plen + 1, &rest, 16) : 0;

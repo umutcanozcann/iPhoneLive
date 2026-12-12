@@ -21,7 +21,7 @@ internal sealed class ApiServer : IAsyncDisposable
     // screen after the action (default true), Label = file name label.
     public record TapReq(double? X, double? Y, int? Px, int? Py, int? Ms, int? Wait, bool? Stable, bool? Save, string? Label);
     public record ScrollReq(double? X, double? Y, int? Px, int? Py, int N, int? Wait, bool? Save, string? Label);
-    public record DragReq(double X1, double Y1, double X2, double Y2, int? Ms, int? Wait, bool? Save, string? Label);
+    public record DragReq(double X1, double Y1, double X2, double Y2, int? Ms, int? Wait, bool? Save, string? Label, bool? Fling);
     public record KeyReq(string Combo, int? Wait, bool? Save, string? Label);
     public record TypeReq(string Text, string? Layout, int? Wait, bool? Save, string? Label);
     public record CekReq(double? X, double? Y, int? Px, int? Py, int? N, int? Max, string? Label, bool? Top);
@@ -112,7 +112,7 @@ internal sealed class ApiServer : IAsyncDisposable
             return Results.Json(await ctl.ScrollAsync("api", fx, fy, r.N, Opt(r.Wait, false, r.Save, r.Label, false)));
         });
         app.MapPost("/api/drag", async (DragReq r) =>
-            Results.Json(await ctl.DragAsync("api", r.X1, r.Y1, r.X2, r.Y2, r.Ms ?? 400, Opt(r.Wait, true, r.Save, r.Label, true))));
+            Results.Json(await ctl.DragAsync("api", r.X1, r.Y1, r.X2, r.Y2, r.Ms ?? 400, Opt(r.Wait, true, r.Save, r.Label, true), r.Fling ?? false)));
         app.MapPost("/api/key", async (KeyReq r) =>
             Results.Json(await ctl.KeyAsync("api", r.Combo, Opt(r.Wait, false, r.Save, r.Label, false))));
         app.MapPost("/api/type", async (TypeReq r) =>

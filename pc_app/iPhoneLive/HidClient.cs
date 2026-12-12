@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Text;
 
@@ -33,7 +33,9 @@ internal sealed class HidClient : IDisposable
     public async Task ConnectAsync(string host, int port, string password, CancellationToken ct = default)
     {
         Disconnect();
-        var tcp = new TcpClient { NoDelay = true };
+        // SendTimeout: when the board stops reading (Wi-Fi outage) a blocking Write must fail
+        // instead of holding the send lock for ever, so keepalive and reconnect can run.
+        var tcp = new TcpClient { NoDelay = true, SendTimeout = 3000 };
         using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
             cts.CancelAfter(5000);
@@ -45,8 +47,17 @@ internal sealed class HidClient : IDisposable
         var hello = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending = hello;
         _ = Task.Run(() => ReadLoop(_cts.Token));
-        SendLine($"AUTH {password}");
-        var reply = await hello.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        string reply;
+        try
+        {
+            SendLine($"AUTH {password}");
+            reply = await hello.Task.WaitAsync(TimeSpan.FromSeconds(8));  // board may wait up to 5 s to replace a stale client
+        }
+        catch
+        {
+            Disconnect();  // never leave an open but unauthenticated socket that looks "connected"
+            throw;
+        }
         if (reply != "OK")
         {
             Disconnect();
@@ -105,7 +116,7 @@ internal sealed class HidClient : IDisposable
             return;
         }
         if (line.StartsWith("ERR")) Log?.Invoke($"HID: {line}");
-        if (line == "OK" || line == "PONG" || line.StartsWith("{") || line.StartsWith("ERR auth"))
+        if (line == "OK" || line == "PONG" || line.StartsWith("{") || line.StartsWith("ERR auth") || line.StartsWith("ERR busy"))
             Interlocked.Exchange(ref _pending, null)?.TrySetResult(line);
     }
 
@@ -121,11 +132,53 @@ internal sealed class HidClient : IDisposable
         }
     }
 
+    // A gesture is sent in ONE write. Line by line, the board read each line in its main loop,
+    // which is busy with the mirroring traffic: lines arrived late, the delays between reports
+    // stretched, and iOS saw a different gesture. Measured on the iPhone, the same 7 x 40 ms
+    // wheel run scrolled 82-104 px sent line by line and 235-277 px sent in one batch (the
+    // board then times every report itself).
+    [ThreadStatic] private static StringBuilder? t_batch;
+
+    private Task Batch(Action build, bool sync = true)
+    {
+        var outer = t_batch;
+        var mine = new StringBuilder();
+        t_batch = mine;
+        Task done = Task.CompletedTask;
+        try
+        {
+            build();
+            if (sync) done = SyncAsync();
+        }
+        finally
+        {
+            t_batch = outer;
+            if (outer != null) outer.Append(mine);          // nested: the outer batch sends it
+            else if (mine.Length > 0) WriteRaw(mine.ToString());
+        }
+        return done;
+    }
+
     private void SendLine(string line)
     {
+        if (t_batch is { } b) { b.Append(line).Append('\n'); return; }
+        WriteRaw(line + "\n");
+    }
+
+    private void WriteRaw(string text)
+    {
         var s = _stream ?? throw new InvalidOperationException("HID not connected");
-        var data = Encoding.ASCII.GetBytes(line + "\n");
-        lock (_sendLock) s.Write(data, 0, data.Length);
+        var data = Encoding.ASCII.GetBytes(text);
+        try
+        {
+            lock (_sendLock) s.Write(data, 0, data.Length);
+        }
+        catch (IOException e)
+        {
+            Log?.Invoke($"HID send failed, dropping the connection: {e.Message}");
+            Disconnect();
+            throw;
+        }
     }
 
     // ---- primitives ----
@@ -179,6 +232,46 @@ internal sealed class HidClient : IDisposable
         Report(RidAbs, r);
     }
 
+    // Measured on the iPhone over USB with board-timed runs (2026-12-12): iOS ignores a lone wheel
+    // report of any value (+1, +3, +8: 0 px); scrolling starts from the 3rd report of a run.
+    // Runs of 5 reports 60 ms apart scrolled 92-95 px in both directions (about 1.6 rows), the
+    // same with or without a pointer report first. 7 x 40 ms scrolls ~235-277 px (iOS speeds up
+    // closer notches). 60 ms is also the skill's spacing for "cek". Runs in quick succession are
+    // accelerated by iOS itself, like a mouse on the phone.
+    public const int NotchesPerClick = 5;
+    public const int WheelNotchMs = 60;
+    private const int MaxWheelBacklogMs = 480;   // queued wheel work on the board at most (8 notches)
+    private long _wheelBusyUntil;                // Environment.TickCount64 when the queued run ends
+
+    /// <summary>Live wheel from the mirror view: every mouse click becomes a run of
+    /// <see cref="NotchesPerClick"/> notches timed by the board (as the skill's "kaydir"); the
+    /// pointer goes first, only if it moved, with 60 ms for iOS to glide it there. Fast spins
+    /// make one continuous run, capped so scrolling stops soon after the wheel stops.</summary>
+    public void WheelPaced(double fx, double fy, int clicks)
+    {
+        if (clicks == 0) return;
+        long now = Environment.TickCount64;
+        long backlog = Math.Max(0, _wheelBusyUntil - now);
+        int x = ToAbs(fx), y = ToAbs(fy);
+        bool moved = x != _absX || y != _absY;
+        int extraMs = moved ? 60 : 0;
+        int want = Math.Abs(clicks) * NotchesPerClick;
+        int room = (int)((MaxWheelBacklogMs - backlog) / WheelNotchMs);
+        int n = Math.Clamp(want, 0, Math.Max(0, room));
+        int step = clicks > 0 ? 1 : -1;            // +1 scrolls content down on iOS (natural scrolling)
+        Batch(() =>
+        {
+            if (moved)
+            {
+                _absX = x; _absY = y;
+                SendAbs();
+                Delay(60);                          // iOS glides the pointer there first
+            }
+            for (int i = 0; i < n; i++) { Wheel(step); Delay(WheelNotchMs); }
+        }, sync: false);
+        _wheelBusyUntil = Math.Max(now, _wheelBusyUntil) + extraMs + n * WheelNotchMs;
+    }
+
     public void Wheel(int notches)
     {
         Span<byte> r = stackalloc byte[6];
@@ -222,7 +315,7 @@ internal sealed class HidClient : IDisposable
     }
 
     // ---- gestures (timings measured on an iPhone over BLE; all end with a sync) ----
-    public Task TapAsync(double fx, double fy, int holdMs = 60, int settleMs = 150)
+    public Task TapAsync(double fx, double fy, int holdMs = 60, int settleMs = 150) => Batch(() =>
     {
         _absX = ToAbs(fx); _absY = ToAbs(fy);
         _absButtons = 0; SendAbs();
@@ -230,69 +323,80 @@ internal sealed class HidClient : IDisposable
         _absButtons = BtnLeft; SendAbs();
         Delay(holdMs);
         _absButtons = 0; SendAbs();
-        return SyncAsync();
-    }
+    });
 
-    public Task ScrollAsync(double fx, double fy, int notches)
+    public Task ScrollAsync(double fx, double fy, int notches) => Batch(() =>
     {
         _absX = ToAbs(fx); _absY = ToAbs(fy);
         SendAbs();
         Delay(60);
         int step = notches > 0 ? 1 : -1;  // +1 scrolls content down on iOS (natural scrolling)
         for (int i = 0; i < Math.Abs(notches); i++) { Wheel(step); Delay(40); }
-        return SyncAsync();
-    }
+    });
 
     /// <summary>Pressed drag. Note: over BLE a drag did not scroll pages on the iPhone; use the wheel.</summary>
-    public Task DragAsync(double fx1, double fy1, double fx2, double fy2, int durationMs = 400)
+    /// <param name="fling">Swipe instead of drag: the pointer speeds up towards the end and the
+    /// button is released while it is still moving, so the phone sees the gesture's velocity
+    /// (page swipes, momentum scrolling). Without it the pointer rests 60 ms before release.</param>
+    public Task DragAsync(double fx1, double fy1, double fx2, double fy2, int durationMs = 400, bool fling = false) => Batch(() =>
     {
         int steps = Math.Clamp(durationMs / 15, 8, 120);
         _absX = ToAbs(fx1); _absY = ToAbs(fy1);
         _absButtons = 0; SendAbs();
         Delay(150);
         _absButtons = BtnLeft; SendAbs();
-        Delay(60);
+        Delay(fling ? 20 : 60);
         for (int i = 1; i <= steps; i++)
         {
             double t = (double)i / steps;
+            if (fling) t *= t;   // ease in: fastest at release
             _absX = ToAbs(fx1 + (fx2 - fx1) * t);
             _absY = ToAbs(fy1 + (fy2 - fy1) * t);
             SendAbs();
             Delay(Math.Max(1, durationMs / steps));
         }
-        Delay(60);
+        if (!fling) Delay(60);
         _absButtons = 0; SendAbs();
-        return SyncAsync();
-    }
+    });
 
     public Task KeyComboAsync(string combo, int holdMs = 50)
     {
-        var (mods, usage) = HidUsage.ParseCombo(combo);
-        SendKeyboard(mods, new[] { usage });
-        Delay(holdMs);
-        SendKeyboard();  // back to the live state
-        return SyncAsync();
+        var (mods, usage) = HidUsage.ParseCombo(combo);   // parse errors are thrown before anything is sent
+        return Batch(() =>
+        {
+            SendKeyboard(mods, new[] { usage });
+            Delay(holdMs);
+            SendKeyboard();  // back to the live state
+        });
     }
 
-    public Task ConsumerPressAsync(ushort usage, int holdMs = 50)
+    public Task ConsumerPressAsync(ushort usage, int holdMs = 50) => Batch(() =>
     {
         Consumer(usage);
         Delay(holdMs);
         Consumer(0);
-        return SyncAsync();
-    }
+    });
 
     /// <summary>Types text; returns the characters that have no key in the layout.</summary>
     public async Task<string> TypeAsync(string text, string layout, int pressMs = 30, int gapMs = 30)
     {
         var skipped = new StringBuilder();
-        foreach (char c in text.Replace("\r\n", "\n"))
+        // one write per 20 characters: the board's queue holds them all, keystroke timing is its own
+        var chars = text.Replace("\r\n", "\n").ToCharArray();
+        for (int i = 0; i < chars.Length; i += 20)
         {
-            if (HidUsage.FromChar(c, layout) is not { } k) { skipped.Append(c); continue; }
-            SendKeyboard(k.mods, new[] { k.usage });
-            Delay(pressMs);
-            SendKeyboard(0, Array.Empty<byte>());
-            Delay(gapMs);
+            int start = i;
+            await Batch(() =>
+            {
+                for (int j = start; j < Math.Min(chars.Length, start + 20); j++)
+                {
+                    if (HidUsage.FromChar(chars[j], layout) is not { } k) { skipped.Append(chars[j]); continue; }
+                    SendKeyboard(k.mods, new[] { k.usage });
+                    Delay(pressMs);
+                    SendKeyboard(0, Array.Empty<byte>());
+                    Delay(gapMs);
+                }
+            }, sync: false);
         }
         await SyncAsync(120000);
         return skipped.ToString();
