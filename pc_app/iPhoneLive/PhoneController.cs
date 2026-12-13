@@ -105,12 +105,79 @@ internal sealed class PhoneController : IDisposable
     // ---- live input from the mirror view (hover moves are not logged) ----
     public void LivePointer(double fx, double fy) { if (Hid.Connected) Hid.PointerTo(fx, fy); }
 
-    public void LiveButton(byte button, bool down, double fx, double fy)
+    public void LiveDrag(double fx, double fy, bool outside) { if (Hid.Connected) Hid.LiveDrag(fx, fy, outside); }
+
+    public void LiveButtonDown(byte button, double fx, double fy)
     {
         if (!Hid.Connected) return;
-        Hid.PointerTo(fx, fy);
-        if (down) Hid.ButtonDown(button); else Hid.ButtonUp(button);
-        Log.Write("user", down ? "button-down" : "button-up", $"btn={button} x={fx:F4} y={fy:F4}");
+        Hid.LivePress(button, fx, fy);
+        Log.Write("user", "button-down", $"btn={button} x={fx:F4} y={fy:F4}");
+    }
+
+    public void LiveButtonUp(byte button, double fx, double fy, bool outside)
+    {
+        if (!Hid.Connected) return;
+        if (button == HidClient.BtnLeft && Hid.TakeVerticalDrag(fx, fy, out double sx, out double sy))
+        {
+            int h = View?.FrameSize.Height is int fh and > 0 ? fh : 1061;
+            int contentPx = (int)Math.Round((sy - fy) * h);   // finger up -> content up -> list scrolls down
+            Log.Write("user", "button-up", $"btn={button} x={fx:F4} y={fy:F4} kind=drag-scroll target={contentPx}px");
+            _ = Task.Run(async () =>
+            {
+                try { Log.Write("app", "drag-scroll", await ScrollByPixelsAsync(sx, sy, contentPx)); }
+                catch (Exception e) { Log.Write("app", "drag-scroll", "failed: " + e.Message); }
+            });
+            return;
+        }
+        string kind = Hid.LiveRelease(button, fx, fy, outside);
+        Log.Write("user", "button-up", $"btn={button} x={fx:F4} y={fy:F4} kind={kind}");
+    }
+
+    /// <summary>Moves the list under (fx, fy) by <paramref name="contentPx"/> frame pixels (&gt; 0:
+    /// content up), measured on the mirror: wheel runs (one write each, board-timed) sized from the
+    /// remaining distance, the real shift is measured after each run (ScrollMatch, as cek) and the
+    /// rest is corrected, overshoot included. Stops within 30 px, at the end of the list, or after
+    /// 8 runs. Run sizes measured 12-13.12.2026: 4x60 ms ~45 px, 5x60 ~93, 6x60 ~142, 7x60 ~190,
+    /// 7x40 ~270, 9x40 ~427, 10x40 ~518, 11x40 ~613, 13x40 ~ one page.</summary>
+    public async Task<string> ScrollByPixelsAsync(double fx, double fy, int contentPx)
+    {
+        var v = View;
+        if (v == null || !v.Live) return "no live mirror";
+        await _gesture.WaitAsync();
+        try
+        {
+            int remaining = contentPx, moved = 0, runs = 0;
+            string end = "reached";
+            while (Math.Abs(remaining) >= 30)
+            {
+                if (runs++ >= 8) { end = "8 runs"; break; }
+                using var f0 = v.CopyFrame();
+                if (f0 == null) { end = "no frame"; break; }
+                var p0 = ScrollMatch.Profiles(f0);
+                int dir = remaining > 0 ? 1 : -1;
+                int px = Math.Abs(remaining);
+                var (n, gap) = px < 45 ? (4, 60) : px < 100 ? (5, 60) : px < 150 ? (6, 60) : px < 230 ? (7, 60)
+                             : px < 310 ? (7, 40) : px < 390 ? (8, 40) : px < 470 ? (9, 40) : px < 565 ? (10, 40)
+                             : px < 660 ? (11, 40) : (13, 40);
+                var before = v.CopyThumb();
+                await Hid.WheelRunAsync(fx, fy, dir, n, gap);
+                await Hid.SyncAsync();
+                await WaitChangeAsync(before, 1500, 700);
+                using var f1 = v.CopyFrame();
+                if (f1 == null) { end = "no frame"; break; }
+                var p1 = ScrollMatch.Profiles(f1);
+                var m = dir > 0 ? ScrollMatch.Compare(p0, p1) : ScrollMatch.Compare(p1, p0);
+                if (m.NoMovement) { end = "end of list"; break; }
+                if (!m.Overlaps) { end = "moved past one screen (not measurable)"; break; }
+                moved += dir * m.Shift;
+                remaining -= dir * m.Shift;
+            }
+            return $"target {contentPx}px, moved {moved}px, off {remaining}px, {runs} runs, {end}";
+        }
+        finally
+        {
+            _gesture.Release();
+        }
     }
 
     public void LiveWheel(int notches, double fx, double fy)
@@ -260,7 +327,8 @@ internal sealed class PhoneController : IDisposable
     /// consecutive pages must share content (else step back half a step and take an extra page,
     /// smaller steps); two scrolls in a row without movement = end of the list; the step grows
     /// when pages overlap a lot and shrinks when they barely overlap; wheel notches 60 ms apart
-    /// (iOS accelerates rapid wheel events).</summary>
+    /// (iOS accelerates rapid wheel events). Each scroll is one board-timed run; 13 notches move
+    /// about one page with one row of overlap (measured 2026-12-13).</summary>
     public async Task<CekResult> CekAsync(string src, double fx, double fy, int n, int maxPages, string label, bool fromTop = false)
     {
         var v = MirrorOrThrow();
@@ -285,9 +353,8 @@ internal sealed class PhoneController : IDisposable
 
         async Task Scroll(int notches, int direction)
         {
-            Hid.PointerTo(fx, fy);
-            Hid.Delay(50);
-            for (int i = 0; i < notches; i++) { Hid.Wheel(direction); Hid.Delay(60); }
+            // one write, timed by the board (line by line the notches stretched and scrolled less)
+            await Hid.WheelRunAsync(fx, fy, direction, notches, 40);
             var before = v.CopyThumb();
             await Hid.SyncAsync();
             await WaitChangeAsync(before, 2500, 800);
@@ -349,8 +416,9 @@ internal sealed class PhoneController : IDisposable
                     prev = rep;
                     continue;
                 }
-                if (m.OverlapRatio > 0.6) step = Math.Min(step + 4, 40);
-                else if (m.OverlapRatio < 0.25) step = Math.Max(2, step - 3);
+                // Page by page: about one row (8-45 %) shared with the previous page is the target.
+                if (m.OverlapRatio > 0.45) step = Math.Min(step + 3, 40);
+                else if (m.OverlapRatio < 0.08) step = Math.Max(2, step - 2);
                 prev = cur;
             }
         }

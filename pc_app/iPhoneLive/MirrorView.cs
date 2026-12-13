@@ -14,6 +14,11 @@ internal sealed class MirrorView : Control
     private volatile bool _running;
     private RectangleF _imageRect;
     private long _lastMoveTicks;
+    private byte _pressedButtons;
+    private Point _downPx, _dragPx;
+    private double _downFx, _downFy;
+    private long _downTicks;
+    private bool _showSwipeTrail, _holdMode;
     private int _wheelRemainder;
     private IntPtr _hook;
     private Native.LowLevelKeyboardProc? _hookProc;  // kept alive while hooked
@@ -75,8 +80,9 @@ internal sealed class MirrorView : Control
     }
 
     public event Action<double, double>? PointerMoved;
+    public event Action<double, double, bool>? PointerDragged;
     public event Action<byte, double, double>? ButtonPressed;
-    public event Action<byte, double, double>? ButtonReleased;
+    public event Action<byte, double, double, bool>? ButtonReleased;
     public event Action<int, double, double>? Wheeled;
     public event Action<byte, bool>? KeyChanged;  // HID usage, down
     public event Action? InputLost;
@@ -181,6 +187,16 @@ internal sealed class MirrorView : Control
             g.InterpolationMode = InterpolationMode.HighQualityBilinear;
             g.DrawImage(_front, _imageRect);
         }
+        if (_showSwipeTrail && _dragPx != _downPx)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using var pen = new Pen(Color.FromArgb(200, 0, 190, 255), 3f)
+            {
+                StartCap = LineCap.Round,
+                CustomEndCap = new AdjustableArrowCap(5f, 5f),
+            };
+            g.DrawLine(pen, _downPx, _dragPx);
+        }
         if (Focused)
             using (var pen = new Pen(Color.FromArgb(0, 120, 215), 2))
                 g.DrawRectangle(pen, 1, 1, Width - 2, Height - 2);
@@ -196,6 +212,20 @@ internal sealed class MirrorView : Control
         return true;
     }
 
+    private bool MapClamped(Point p, out double fx, out double fy, out bool outside)
+    {
+        var r = _imageRect;
+        fx = fy = 0;
+        outside = false;
+        if (r.Width <= 0 || r.Height <= 0) return false;
+        outside = !r.Contains(p);
+        double rx = (p.X - r.X) / r.Width;
+        double ry = (p.Y - r.Y) / r.Height;
+        fx = rx < 0 ? 0.02 : rx > 1 ? 0.98 : Math.Clamp(rx, 0.003, 0.997);
+        fy = ry < 0 ? 0.02 : ry > 1 ? 0.98 : Math.Clamp(ry, 0.003, 0.997);
+        return true;
+    }
+
     private static byte Button(MouseButtons b) => b switch
     {
         MouseButtons.Left => HidClient.BtnLeft,
@@ -207,11 +237,34 @@ internal sealed class MirrorView : Control
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (!ToFraction(e.Location, out var fx, out var fy)) return;
         long now = Environment.TickCount64;
-        if (now - _lastMoveTicks < 25 && e.Button == MouseButtons.None) return;  // ~40 Hz when hovering
+        if (_pressedButtons != 0)
+        {
+            if (now - _lastMoveTicks < 16) return;  // ~60 Hz drag rate cap
+            if (!MapClamped(e.Location, out var fx, out var fy, out bool outside)) return;
+            _lastMoveTicks = now;
+            if (!_holdMode && !_showSwipeTrail)
+            {
+                double dist = Math.Sqrt((fx - _downFx) * (fx - _downFx) + (fy - _downFy) * (fy - _downFy));
+                if (now - _downTicks >= 320)
+                    _holdMode = true;
+                else if (dist >= 0.015)
+                    _showSwipeTrail = true;
+            }
+            if (_showSwipeTrail)
+            {
+                _dragPx = new Point(
+                    (int)Math.Clamp(e.X, _imageRect.Left, _imageRect.Right),
+                    (int)Math.Clamp(e.Y, _imageRect.Top, _imageRect.Bottom));
+                Invalidate();
+            }
+            PointerDragged?.Invoke(fx, fy, outside);
+            return;
+        }
+        if (!ToFraction(e.Location, out var hfx, out var hfy)) return;
+        if (now - _lastMoveTicks < 25) return;  // ~40 Hz when hovering
         _lastMoveTicks = now;
-        PointerMoved?.Invoke(fx, fy);
+        PointerMoved?.Invoke(Math.Clamp(hfx, 0.003, 0.997), Math.Clamp(hfy, 0.003, 0.997));
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -219,16 +272,36 @@ internal sealed class MirrorView : Control
         base.OnMouseDown(e);
         Focus();
         if (ToFraction(e.Location, out var fx, out var fy) && Button(e.Button) is var b and > 0)
+        {
+            fx = Math.Clamp(fx, 0.003, 0.997);
+            fy = Math.Clamp(fy, 0.003, 0.997);
+            _pressedButtons |= b;
+            _downPx = _dragPx = e.Location;
+            _downFx = fx;
+            _downFy = fy;
+            _downTicks = Environment.TickCount64;
+            _showSwipeTrail = false;
+            _holdMode = false;
+            _lastMoveTicks = _downTicks;
             ButtonPressed?.Invoke(b, fx, fy);
+        }
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
-        var p = new Point(Math.Clamp(e.X, (int)_imageRect.Left, (int)_imageRect.Right - 1),
-                          Math.Clamp(e.Y, (int)_imageRect.Top, (int)_imageRect.Bottom - 1));
-        if (ToFraction(p, out var fx, out var fy) && Button(e.Button) is var b and > 0)
-            ButtonReleased?.Invoke(b, fx, fy);
+        var b = Button(e.Button);
+        if (b == 0 || (_pressedButtons & b) == 0) return;
+        _pressedButtons &= (byte)~b;
+        if (_pressedButtons == 0)
+        {
+            bool hadTrail = _showSwipeTrail;
+            _showSwipeTrail = false;
+            _holdMode = false;
+            if (hadTrail) Invalidate();
+        }
+        if (MapClamped(e.Location, out var fx, out var fy, out bool outside))
+            ButtonReleased?.Invoke(b, fx, fy, outside);
     }
 
     protected override void OnMouseWheel(MouseEventArgs e)
@@ -278,6 +351,9 @@ internal sealed class MirrorView : Control
     {
         base.OnLostFocus(e);
         Unhook();
+        _pressedButtons = 0;
+        _showSwipeTrail = false;
+        _holdMode = false;
         InputLost?.Invoke();  // never leave a key or button held on the phone
         Invalidate();
     }

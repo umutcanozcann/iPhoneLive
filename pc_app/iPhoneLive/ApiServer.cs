@@ -126,7 +126,7 @@ internal sealed class ApiServer : IAsyncDisposable
         app.MapPost("/api/cek", async (CekReq r) =>
         {
             var (fx, fy) = r.X is null && r.Px is null ? (0.5, 0.5) : Pos(r.X, r.Y, r.Px, r.Py);
-            return Results.Json(await ctl.CekAsync("api", fx, fy, r.N ?? 8, Math.Clamp(r.Max ?? 30, 1, 500), r.Label ?? "cek", r.Top ?? false));
+            return Results.Json(await ctl.CekAsync("api", fx, fy, r.N ?? 13, Math.Clamp(r.Max ?? 30, 1, 500), r.Label ?? "cek", r.Top ?? false));
         });
         app.MapPost("/api/release", () => { ctl.ReleaseAll("api"); return Results.Json(new { ok = true }); });
         app.MapPost("/api/note", (NoteReq r) => Results.Json(new { ok = true, seq = ctl.Note("api", r.Text) }));

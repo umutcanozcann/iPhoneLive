@@ -113,7 +113,7 @@ internal sealed class MainForm : Form
                 Btn("Esc", () => _ctl.KeyAsync("user", "esc"))),
             Row(Btn("Scroll-capture", async () =>
                 {
-                    var r = await _ctl.CekAsync("user", 0.5, 0.5, 8, 30, "list");
+                    var r = await _ctl.CekAsync("user", 0.5, 0.5, 13, 30, "list");
                     AddLog($"scroll-capture: {r.Pages} pages, end: {r.End}, repairs {r.Repairs}, {r.Seconds} s");
                 }),
                 Btn("Settled shot", async () => { var r = await _ctl.SettledScreenAsync("user", "screen"); AddLog($"saved {Path.GetFileName(r.Screenshot)}"); })),
@@ -218,8 +218,9 @@ internal sealed class MainForm : Form
     private void WireMirror()
     {
         _view.PointerMoved += (fx, fy) => Safe(() => _ctl.LivePointer(fx, fy));
-        _view.ButtonPressed += (b, fx, fy) => Safe(() => _ctl.LiveButton(b, true, fx, fy));
-        _view.ButtonReleased += (b, fx, fy) => Safe(() => _ctl.LiveButton(b, false, fx, fy));
+        _view.PointerDragged += (fx, fy, outside) => Safe(() => _ctl.LiveDrag(fx, fy, outside));
+        _view.ButtonPressed += (b, fx, fy) => Safe(() => _ctl.LiveButtonDown(b, fx, fy));
+        _view.ButtonReleased += (b, fx, fy, outside) => Safe(() => _ctl.LiveButtonUp(b, fx, fy, outside));
         _view.Wheeled += (n, fx, fy) => Safe(() => _ctl.LiveWheel(n, fx, fy));
         _view.KeyChanged += (u, down) => Safe(() => _ctl.LiveKey(u, down));
         _view.InputLost += () => Safe(() => _ctl.ReleaseAll("app"));
