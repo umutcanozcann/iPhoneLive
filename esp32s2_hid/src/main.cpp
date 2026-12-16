@@ -10,6 +10,7 @@
 #include "NetPipe.h"
 #include "StoragePipe.h"
 #include "OtaService.h"
+#include "SpeedTest.h"
 #include "config.h"
 
 #if USB_CDC_ENABLED
@@ -42,6 +43,9 @@ void setup() {
   StoragePipe::begin();
 #endif
   USB.begin();
+#if SPEEDTEST_ENABLED
+  SpeedTest::begin();
+#endif
   Log::printf("[S2HID] version %s, USB %s (%u mA), CDC %s, NCM %s, MSC %s", FW_VERSION, USB_PRODUCT_NAME,
               (unsigned)USB_POWER_MA, USB_CDC_ENABLED ? "on" : "off", NET_ENABLED ? "on" : "off", MSC_ENABLED ? "on" : "off");
 }

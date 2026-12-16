@@ -37,6 +37,10 @@
 #define MSC_ENABLED           1
 #define MSC_TCP_PORT          5557
 
+// Wi-Fi throughput test without USB (lib/SpeedTest, tools/speed_test.py), password = OTA_PASSWORD
+#define SPEEDTEST_ENABLED     1
+#define SPEEDTEST_TCP_PORT    5558
+
 // Status LED: blinks while joining the Wi-Fi network, off once connected
 // (also off when no network is configured). LOLIN S2 Mini: GPIO15, active high.
 // The Waveshare ESP32-P4-WIFI6 has only a power LED: -1 = no status LED.
