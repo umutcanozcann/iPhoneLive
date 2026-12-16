@@ -322,6 +322,9 @@ bool __wrap_usbd_edpt_xfer(uint8_t rhport, uint8_t ep_addr, uint8_t *buffer, uin
   return __real_usbd_edpt_xfer(rhport, ep_addr, buffer, total_bytes, is_isr);
 }
 
+// Where the last OUT transfer on an endpoint landed (StoragePipe reads the MSC command block).
+uint8_t *usb_last_out_buffer(uint8_t ep_addr) { return gLastOutBuf[ep_addr & 0x0F]; }
+
 bool __real_netd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint32_t xferred_bytes);
 bool __wrap_netd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint32_t xferred_bytes) {
   TraceEv e = {'X', ep_addr, (uint8_t)result, 0, 0, 0, 0, xferred_bytes, 0, {0}};
