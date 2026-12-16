@@ -17,6 +17,11 @@ static USBCDC *gCdc = nullptr;
 #endif
 
 void setup() {
+#if CONFIG_IDF_TARGET_ESP32P4
+  // UART0 goes to the board's CH343 (Type-C): a log port that does not use the USB OTG port.
+  Serial.begin(115200);
+  Log::attach(&Serial);
+#endif
   OtaService::begin(FW_VERSION);  // always first: recovery path
 
   // USB is started here (ARDUINO_USB_CDC_ON_BOOT=0) so name and power can be set first.

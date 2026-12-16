@@ -31,6 +31,7 @@ uint32_t gLedToggleAt = 0;
 
 void setLed(bool on) {
   gLedOn = on;
+  if (STATUS_LED_PIN < 0) return;
   digitalWrite(STATUS_LED_PIN, (on == (STATUS_LED_ACTIVE_HIGH != 0)) ? HIGH : LOW);
 }
 
@@ -270,12 +271,13 @@ void begin(const char *fwVersion) {
   // resets the board; before the image is confirmed that triggers a rollback.
   enableLoopWDT();
 
-  pinMode(STATUS_LED_PIN, OUTPUT);
+  if (STATUS_LED_PIN >= 0) pinMode(STATUS_LED_PIN, OUTPUT);
   setLed(false);
 
   // Read the factory MAC directly: WiFi.macAddress() returns zeros before Wi-Fi starts.
   uint8_t mac[6] = {0};
-  esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  // Factory base MAC (= the Wi-Fi STA MAC on the S2; the P4 has no Wi-Fi MAC of its own).
+  esp_efuse_mac_get_default(mac);
   char suf[8];
   snprintf(suf, sizeof(suf), "%02X%02X", mac[4], mac[5]);
   gSsid = String(AP_SSID_PREFIX) + suf;

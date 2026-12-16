@@ -62,8 +62,10 @@ uint16_t loadDescriptor(uint8_t *dst, uint8_t *itf) {
   uint8_t epOut = tinyusb_get_free_out_endpoint();
   Log::printf("[NET] NCM endpoints: notif 0x%02X, in 0x%02X, out 0x%02X", 0x80 | epNotif, 0x80 | epIn, epOut);
   if (!epNotif || !epIn || !epOut) Log::printf("[NET] ERROR: not enough free USB endpoints");
+  // Bulk packet size follows the port: 64 on full speed (S2), 512 on the P4's high-speed port
+  // (a 64-byte bulk endpoint is invalid at high speed).
   uint8_t desc[] = {TUD_CDC_NCM_DESCRIPTOR(*itf, strIdx, macIdx, (uint8_t)(0x80 | epNotif), 64, epOut,
-                                           (uint8_t)(0x80 | epIn), 64, kMtu, 50, 0)};
+                                           (uint8_t)(0x80 | epIn), CFG_TUD_ENDPOINT_SIZE, kMtu, 50, 0)};
   *itf += 2;
   memcpy(dst, desc, sizeof(desc));
   return sizeof(desc);
@@ -344,7 +346,7 @@ namespace NetPipe {
 
 void begin() {
   uint8_t mac[6] = {0};
-  esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  esp_efuse_mac_get_default(mac);  // factory base MAC: also on the P4, which has no Wi-Fi MAC of its own
   // Locally administered address for the host side, derived from the chip MAC.
   snprintf(gMacStr, sizeof(gMacStr), "02%02X%02X%02X%02X%02X", mac[1], mac[2], mac[3], mac[4], mac[5]);
 
