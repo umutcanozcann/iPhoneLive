@@ -2,7 +2,7 @@
 
 **Drive an iPhone from a PC through one USB cable, with nothing installed on the phone.**
 
-An ESP32-S2 board plugged into the iPhone shows up as three ordinary USB devices:
+A small board plugged into the iPhone shows up as three ordinary USB devices. Two boards are supported: the **ESP32-P4 + ESP32-C6** (Waveshare ESP32-P4-WIFI6, USB 2.0 high speed, the current board) and the original **ESP32-S2** (full speed).
 
 * a **keyboard and mouse**;
 * a **USB Ethernet adapter**, which carries AirPlay screen mirroring to the PC;
@@ -43,7 +43,7 @@ Why it exists:
 - [API reference](#api-reference)
 - [Safety and evidence handling](#safety-and-evidence-handling)
 - [Known limits](#known-limits)
-- [Next: ESP32-P4 + ESP32-C6](#next-esp32-p4--esp32-c6)
+- [ESP32-P4 + ESP32-C6](#esp32-p4--esp32-c6)
 - [Repository layout](#repository-layout)
 - [Third-party software](#third-party-software)
 - [License](#license)
@@ -80,7 +80,7 @@ The firmware is a set of **dumb pipes**. Each USB function has its own Wi-Fi por
 
 The PC does the thinking: gestures and key maps, Ethernet bridging, the file system, timing and the log. A firmware update is needed only when a USB function changes.
 
-All four functions share the ESP32-S2's small USB endpoint budget:
+On the ESP32-S2 all four functions share a small USB endpoint budget:
 
 ![USB endpoint budget](docs/img/usb-endpoints.svg)
 
@@ -228,9 +228,9 @@ The formatter and reader were checked against Windows:
 
 ## Measurements
 
-All measured on the hardware listed below (December 2026).
+All measured on the hardware listed below (December 2026). The first table is the ESP32-S2; the [ESP32-P4 section](#esp32-p4--esp32-c6) has its own numbers.
 
-| What | Result |
+| What | Result (ESP32-S2) |
 |---|---|
 | HID round trip (move + sync marker) over home Wi-Fi | ~15 ms |
 | Device-side delay accuracy | 500 ms requested → 510 ms measured |
@@ -248,7 +248,7 @@ All measured on the hardware listed below (December 2026).
 | 12.6 MB file saved from the Files app | ~1.5 min until it was in the session folder |
 | New 128 GiB drive image on disk | 6.7 MB |
 
-The USB drive is the slowest part. Every SCSI request makes a round trip over Wi-Fi. It suits documents, exports and chat archives; photo libraries would take long. See [Next](#next-esp32-p4--esp32-c6).
+On the ESP32-S2 the USB drive is the slowest part: every SCSI request makes a round trip over Wi-Fi. The ESP32-P4 board is about 10× faster (see [ESP32-P4 + ESP32-C6](#esp32-p4--esp32-c6)).
 
 ---
 
@@ -256,6 +256,7 @@ The USB drive is the slowest part. Every SCSI request makes a round trip over Wi
 
 | Part | Notes |
 |---|---|
+| ESP32-P4 board (current) | Waveshare ESP32-P4-WIFI6: ESP32-P4 (400 MHz, 32 MB flash, 32 MB PSRAM) + ESP32-C6-MINI-1 Wi-Fi over SDIO (ESP-Hosted). The phone connects to the white 4-pin MX1.25 **USB** socket (high-speed port); details below. |
 | ESP32-S2 board | ESP32-S2FNR2 (4 MB flash, 2 MB PSRAM), LOLIN S2 Mini compatible; status LED on GPIO15 |
 | USB adapter for the phone | For a Lightning iPhone: a Lightning-to-USB camera adapter **with a power input**. Without external power, the board browned out at boot under the phone's power budget. |
 | PC | Windows x64 (tested on Windows 11) on the same network as the board, which uses 2.4 GHz Wi-Fi |
@@ -273,15 +274,20 @@ Requirements: [PlatformIO](https://platformio.org/) with the espressif32 platfor
 ```powershell
 cd esp32s2_hid
 copy include\secrets.example.h include\secrets.h   # set the AP / OTA passwords and your 2.4 GHz Wi-Fi
-pio run -e s2
+pio run -e p4    # ESP32-P4 + C6 board (pioarduino platform, installed on first build)
+pio run -e s2    # ESP32-S2 board
 ```
+
+Both environments are called `espressif32`, so after building `s2` the next `p4` build may fail once while PlatformIO swaps platforms; run it again.
+
+**ESP32-P4, first flash:** connect the board's **Type-C** port (USB serial, CH343) and run `pio run -e p4 -t upload --upload-port COMx`. Later flashes go over Wi-Fi to `p4hid.local`.
 
 **First flash over USB:** hold BOOT, tap RST, release BOOT, then flash with esptool. The exact command is in [esp32s2_hid/README.md](esp32s2_hid/README.md#first-flash-usb-once).
 
 **Later flashes over Wi-Fi:**
 
 ```powershell
-.\tools\ota_upload.ps1 -Ip s2hid.local
+.\tools\ota_upload.ps1 -Bin .pio\build\p4\firmware.bin -Ip p4hid.local   # or s2hid.local
 ```
 
 ### 2. TAP adapter (once, as administrator)
@@ -319,7 +325,7 @@ dotnet build -c Release
 ```
 
 First run:
-1. Enter the board host (`s2hid.local`) and the board password (stored DPAPI-protected), then press **Save**.
+1. Enter the board host (`p4hid.local` for the ESP32-P4 board, `s2hid.local` for the ESP32-S2) and the board password (stored DPAPI-protected), then press **Save**.
 2. Press **Start all**.
 3. On the phone, open **Control Center → Screen Mirroring → uxplay-windows**.
 
@@ -359,8 +365,8 @@ Base URL `http://127.0.0.1:8765/api/`; every request needs `Authorization: Beare
 | POST | `/long` | `x,y`, `ms` (800) | long press |
 | POST | `/scroll` | `x,y`, `n` | wheel notches (> 0 scrolls content down) |
 | POST | `/drag` | `x1,y1,x2,y2`, `ms`, `fling` | pressed drag; `fling: true` releases while moving (page swipe on the home screen) |
-| POST | `/key` | `combo` e.g. `cmd+space`, `enter`, `esc` | key combination |
-| POST | `/type` | `text`, `layout` (`trq`/`us`) | type text; returns characters it could not type |
+| POST | `/key` | `combo` e.g. `cmd+space`, `enter`, `esc` | key combination; Enter is guarded (below) |
+| POST | `/type` | `text`, `layout` (`trq`/`us`) | type text; returns characters it could not type; a newline is refused |
 | POST | `/home` | `?wait=&label=` | Home button |
 | POST | `/cek` | `x,y`, `n`, `max`, `label`, `top` | scroll capture: page screenshots until the end of the list |
 | POST | `/release` | | release every key and button |
@@ -372,6 +378,11 @@ Invoke-RestMethod http://127.0.0.1:8765/api/key -Method Post -Headers $h -Conten
 Invoke-RestMethod http://127.0.0.1:8765/api/type -Method Post -Headers $h -ContentType application/json -Body '{"text":"Settings","layout":"us"}'
 Invoke-WebRequest "http://127.0.0.1:8765/api/screen?settled=1&label=after" -Headers $h -OutFile after.png
 ```
+
+**Enter guard.** In a chat app Enter sends the message, and iOS can keep keyboard focus in an app's text field while
+Spotlight is drawn over it. `/api/key` with `enter` is therefore refused (HTTP 409, `enter refused: …`, also noted in the
+session log) unless the client has read the screen with `GET /api/screen` since its last input, and the last `/api/type`
+visibly changed the screen. Open search results by tapping them, not with Enter.
 
 A tap answers with JSON like:
 
@@ -396,9 +407,10 @@ iPhoneLive is meant for live examination of phones that cannot be imaged, so it 
 
 ## Known limits
 
-* **Slow drive:** the USB drive moves ~130-170 KB/s.
-* **Wi-Fi band:** the ESP32-S2 has 2.4 GHz Wi-Fi only, and everything shares that one link.
-* **No serial console:** there is no USB serial port next to HID, NCM and MSC (endpoint budget). The firmware log is at `http://s2hid.local/log`.
+* **ESP32-P4: the iPhone sometimes resets the USB link.** It first sends bursts of CLEAR_FEATURE(ENDPOINT_HALT) to the Ethernet bulk-IN endpoint, stops reading it, then resets the bus; mirroring drops and has to be restarted. Seen during a phone call, when the phone's Wi-Fi was switched off, and a few times under heavy use. The board keeps running and the USB drive is not affected. Under investigation, see [ESP32-P4 + ESP32-C6](#esp32-p4--esp32-c6).
+* **ESP32-S2, slow drive:** the USB drive moves ~130-170 KB/s.
+* **Wi-Fi band:** both boards use 2.4 GHz Wi-Fi only, and everything shares that one link.
+* **ESP32-S2, no serial console:** there is no USB serial port next to HID, NCM and MSC (endpoint budget). The firmware log is at `http://s2hid.local/log`. The ESP32-P4 logs to its Type-C serial port as well.
 * **Not tested yet:**
   * landscape orientation;
   * scroll capture upwards (`top`);
@@ -406,28 +418,44 @@ iPhoneLive is meant for live examination of phones that cannot be imaged, so it 
 
 ---
 
-## Next: ESP32-P4 + ESP32-C6
+## ESP32-P4 + ESP32-C6
 
 ![Roadmap: from ESP32-S2 to ESP32-P4 + ESP32-C6](docs/img/roadmap-p4-c6.svg)
 
-The plan is to move the board side from a single ESP32-S2 to an **ESP32-P4 paired with an ESP32-C6**:
+Since 17 December 2026 the board side runs on a **Waveshare ESP32-P4-WIFI6**: an ESP32-P4 as the USB device (USB 2.0 **high speed**, 480 Mbit/s) and an ESP32-C6 as its Wi-Fi radio through Espressif's ESP-Hosted. The PC side is unchanged: same ports, same protocol, same program. Verified on an iPhone (Lightning, camera adapter): keyboard and mouse, USB Ethernet with AirPlay mirroring, and the USB drive.
 
-* **ESP32-P4: the USB device.** It has a **USB 2.0 high-speed** port (480 Mbit/s instead of the S2's 12 Mbit/s full speed). It runs the same pipes: HID, NCM, mass storage, and a serial log port if the endpoint budget allows.
-* **ESP32-C6: the P4's Wi-Fi radio.** It provides **Wi-Fi 6**, connected to the P4 through Espressif's ESP-Hosted.
-* **The PC side stays as it is:** same ports, same protocol, same program. Only the firmware moves.
-* **The goal:** a much faster USB drive and more headroom for mirroring, while the phone still sees a keyboard, mouse, Ethernet adapter and drive on one cable.
+**Wiring.** The board's Type-C port only reaches its USB-to-serial chip. The phone goes on the white 4-pin MX1.25 **USB** socket: pin 1 = 5 V, pin 2 = D−, pin 3 = D+, pin 4 = GND. Power the board from Type-C and leave the 5 V wire of the phone cable unconnected; connect D−, D+ and GND. For a Lightning iPhone use a Lightning-to-USB camera adapter; for a USB-C iPhone a USB-A female to USB-C adapter.
+
+**Names.** The board joins Wi-Fi as `p4hid.local` and opens its own access point `P4HID-xxxx`. `p4hid.local` is the PC program's default host.
+
+**Mirroring path.** With the phone's Wi-Fi on, iOS mirrors over Wi-Fi rather than through the board. Turn the phone's Wi-Fi off (evidence phones are in airplane mode anyway) and the session uses the USB Ethernet link. The PC program starts uxplay with `-vsync no -a`: no audio stream, and frames are shown as soon as they are decoded.
+
+| What (ESP32-P4 + C6) | Result |
+|---|---|
+| Wi-Fi throughput board ↔ PC, TCP | 34-36 Mbit/s each way |
+| Wi-Fi throughput board → PC, UDP | 54-55 Mbit/s, 1 % loss |
+| USB drive, 158 MB video, write | 1.2-1.5 MB/s average, 3.7 MB/s peak |
+| USB drive, same file, read | 2.2 MB/s average, 3.8 MB/s peak, 94 % from the board's read cache |
+| Round trip phone → drive → phone → drive | both copies with the same SHA-256 |
+| 346.8 MB sysdiagnose saved to the drive | about 3.5 min, gzip/tar test passed |
+| Settled screenshot through the API | about 40 ms |
+
+**What changed in the firmware for the P4:** high-speed descriptors (512-byte bulk endpoints), a 2 MB read-ahead cache and batched writes for the drive in PSRAM, MAC addresses from eFuse, logging to the Type-C serial port, and a Wi-Fi throughput test (`tools/speed_test.py`).
+
+**Open:** the iPhone's link resets described under [Known limits](#known-limits). Ruled out so far: link speed (always high speed), the cable (the drive runs clean at the same time), board crashes, missing zero-length packets, failed IN transfers, data-toggle state (reset now on every CLEAR_FEATURE), and NTB packing (one datagram per NTB made no difference). The current suspect is the notification endpoint interval, which was invalid at high speed and is fixed in 1.4.7-p4.
 
 ---
 
 ## Repository layout
 
 ```
-esp32s2_hid/                 PlatformIO firmware for the ESP32-S2
+esp32s2_hid/                 PlatformIO firmware, environments s2 (ESP32-S2) and p4 (ESP32-P4 + C6)
   lib/OtaService/            Wi-Fi, AP, HTTP admin page, OTA + rollback, /info
   lib/HidPipe/               HID reports over TCP 5555
   lib/NetPipe/               CDC-NCM <-> UDP 5556 bridge
   lib/StoragePipe/           mass storage <-> TCP 5557
   lib/Log/                   RAM log served at /log
+  lib/SpeedTest/             Wi-Fi throughput test without USB (TCP 5558)
   tools/                     Python clients: s2hid.py (HID), tap_bridge.py, net_loop_test.py, ...
 pc_app/iPhoneLive/           C# WinForms program (.NET 9)
   PhoneController.cs         ties HID, bridge, uxplay, drive and log together
