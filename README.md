@@ -67,7 +67,7 @@ The keyboard and mouse need no setting on the phone apart from **AssistiveTouch*
 
 ## Architecture
 
-![Architecture: iPhone, USB, ESP32-S2, Wi-Fi, PC](docs/img/architecture.svg)
+![Architecture: iPhone, USB, the board (ESP32-P4 + C6 or ESP32-S2), Wi-Fi, PC](docs/img/architecture.svg)
 
 The firmware is a set of **dumb pipes**. Each USB function has its own Wi-Fi port, and the board forwards bytes without interpreting them:
 
@@ -94,10 +94,10 @@ The project was built in this order, and each stage was tested on hardware befor
 
 The board is flashed over USB once; every later update goes over Wi-Fi.
 
-* **Access point:** on boot the board starts its own access point, `S2HID-xxxx`, and also joins a configured 2.4 GHz network as `s2hid.local`.
+* **Access point:** on boot the board starts its own access point, `P4HID-xxxx` (ESP32-P4) or `S2HID-xxxx` (ESP32-S2), and also joins a configured 2.4 GHz network as `p4hid.local` or `s2hid.local`.
 * **Updates:**
   * from the PC: `tools/ota_upload.ps1` (HTTP `/update` with Basic auth);
-  * from any browser, including Safari on the phone: the admin page at `http://s2hid.local/`;
+  * from any browser, including Safari on the phone: the admin page at `http://p4hid.local/` (or `http://s2hid.local/`);
   * also supported: ArduinoOTA.
 * **Rollback:** a new image boots as `pending_verify`. It becomes `valid` only after 30 s of healthy running. If it crashes, hangs (loop watchdog, 5 s) or reboots before then, the bootloader goes back to the previous slot.
 * **Tested:** a deliberate hang build returned to the previous version by itself, with `reset_reason` 6.
@@ -139,11 +139,11 @@ Three details made it work:
 
 ![Mirroring path](docs/img/mirroring-path.svg)
 
-With the Ethernet link up, the phone's **Screen Mirroring** finds `uxplay-windows`, the AirPlay receiver running on the PC, as if it were on the same Wi-Fi. The video then travels over the USB cable and the board's Wi-Fi link.
+With the Ethernet link up, the phone's **Screen Mirroring** finds `uxplay-windows`, the AirPlay receiver running on the PC, as if it were on the same Wi-Fi. The video then travels over the USB cable and the board's Wi-Fi link. If the phone's own Wi-Fi is on and reaches the PC's network, iOS mirrors over that instead; turn the phone's Wi-Fi off to use the cable.
 
 Things that had to be solved on Windows:
 * **uxplay needs a console.** It is a GUI-subsystem program, so iPhoneLive starts it inside a pseudo-console (ConPTY) and a job object. If iPhoneLive exits, uxplay goes with it.
-* **Stale uxplay options.** uxplay reads its options from its own `arguments.txt`. A leftover `-s 1284x2778` forced H.265 and made the phone drop the session after about 2 s. iPhoneLive writes its own options (`-n uxplay-windows -nh`) and keeps a backup of the user's file.
+* **Stale uxplay options.** uxplay reads its options from its own `arguments.txt`. A leftover `-s 1284x2778` forced H.265 and made the phone drop the session after about 2 s. iPhoneLive writes its own options (`-n uxplay-windows -nh -reset 60 -vsync no -a`: no audio stream, no wait for audio sync, and the session survives 60 s without feedback) and keeps a backup of the user's file.
 * **Off-screen capture.** The mirror window is parked off-screen and captured with `PrintWindow`, which stays fresh off-screen (about 150 frames/s measured). The user sees the phone only inside iPhoneLive.
 
 ### 5. The PC program
@@ -154,7 +154,7 @@ Things that had to be solved on Windows:
   * Mouse click = tap; wheel = scroll; drag = swipe.
   * Keyboard goes to the phone, and the Windows key becomes **Cmd** through a low-level keyboard hook.
 * **Board:** version, partition, OTA state, USB/HID/NCM status, firmware update, board log.
-* **Connection:** *Start all* opens the TAP bridge, starts uxplay, connects HID and attaches the USB drive, then reconnects HID by itself if the link drops.
+* **Connection:** *Start all* opens the TAP bridge, starts uxplay, connects HID and attaches the USB drive. HID and the drive reconnect by themselves if the link drops, for example when the board restarts after an update.
 * **iPhone:**
   * Home, Spotlight, Esc;
   * typing with a layout choice;
@@ -188,6 +188,7 @@ The **fast layer** makes automated steps reliable without fixed sleeps:
   * It pages through a list, a chat or a settings screen, saving one screenshot per page.
   * Consecutive pages are checked for overlap by comparing row profiles, so nothing between them is skipped.
   * It stops by itself at the end of the list.
+* **Guarded Enter:** Enter is sent only after the client has looked at the screen and its typing visibly changed it (see [API reference](#api-reference)).
 
 ![Scroll capture: six pages of Settings; pages 4 to 6 are identical because the list ended](docs/img/scroll-capture.png)
 
@@ -216,6 +217,7 @@ The third USB function is a **mass-storage device** backed by a disk image on th
   * The PC sends its volume id when it attaches. If a different image appears in the same boot, firmware 1.3.1 re-enumerates USB, so the phone forgets the old disk.
   * *New drive* keeps the old image under a timestamped name.
 * **SCSI on the board:** reads and writes are answered asynchronously, so the USB task never waits on Wi-Fi. The medium is present only while the PC is connected, and UNIT ATTENTION tells the phone when it changes.
+* **ESP32-P4 cache:** the board reads 64 KB segments ahead into a 2 MB PSRAM cache and sends the 4 KB pieces of a write command to the PC without waiting for each reply. The phone still gets "written" only after the PC has written every piece, so a failed write still fails on the phone.
 
 The formatter and reader were checked against Windows:
 * A 4 GiB image from the same code mounted as exFAT.
@@ -228,27 +230,31 @@ The formatter and reader were checked against Windows:
 
 ## Measurements
 
-All measured on the hardware listed below (December 2026). The first table is the ESP32-S2; the [ESP32-P4 section](#esp32-p4--esp32-c6) has its own numbers.
+All measured on the hardware listed below (December 2026). "—" means not measured on that board.
 
-| What | Result (ESP32-S2) |
-|---|---|
-| HID round trip (move + sync marker) over home Wi-Fi | ~15 ms |
-| Device-side delay accuracy | 500 ms requested → 510 ms measured |
-| Absolute pointer accuracy (Windows test) | within 1 px |
-| Ethernet bridge, USB → Wi-Fi | ~5.5 Mbit/s without loss |
-| Ethernet bridge, Wi-Fi → USB | ~3.7 Mbit/s |
-| Ping phone ↔ PC over the bridge | 6-16 ms |
-| AirPlay mirroring traffic | 0.2-0.5 Mbit/s |
-| Mirror capture (`PrintWindow`, off-screen) | ~150 frames/s possible |
-| Latest frame through the API | 33 ms |
-| Settled screenshot through the API | 60 ms |
-| Key or tap action including the settled screenshot | 1.2-1.4 s |
-| Scroll capture of a settings list | 6 pages in 15 s, 59-69 % overlap, end of list detected |
-| USB drive write speed (phone → PC image) | ~130-170 KB/s |
-| 12.6 MB file saved from the Files app | ~1.5 min until it was in the session folder |
-| New 128 GiB drive image on disk | 6.7 MB |
+| What | ESP32-S2 | ESP32-P4 + C6 |
+|---|---|---|
+| HID round trip (move + sync marker) over home Wi-Fi | ~15 ms | — |
+| Device-side delay accuracy | 500 ms requested → 510 ms measured | — |
+| Absolute pointer accuracy (Windows test) | within 1 px | — |
+| Wi-Fi throughput board ↔ PC, TCP (no USB) | — | 34-36 Mbit/s each way |
+| Wi-Fi throughput board → PC, UDP (no USB) | — | 54-55 Mbit/s, 1 % loss |
+| Ethernet bridge, USB → Wi-Fi | ~5.5 Mbit/s without loss | — |
+| Ethernet bridge, Wi-Fi → USB | ~3.7 Mbit/s | — |
+| Ping phone ↔ PC over the bridge | 6-16 ms | — |
+| AirPlay mirroring traffic | 0.2-0.5 Mbit/s | ~0.3 Mbit/s, no loss |
+| Mirror capture (`PrintWindow`, off-screen) | ~150 frames/s possible | — |
+| Latest frame through the API | 33 ms | 30-40 ms |
+| Settled screenshot through the API | 60 ms | ~40 ms |
+| Key or tap action including the settled screenshot | 1.2-1.4 s | — |
+| Scroll capture of a settings list | 6 pages in 15 s, 59-69 % overlap, end of list detected | — |
+| **USB drive write** (phone → PC image) | **~130-170 KB/s** | **1.2-1.5 MB/s average, 3.7 MB/s peak** (158 MB video) |
+| **USB drive read** (PC image → phone) | — | **2.2 MB/s average, 3.8 MB/s peak**, 94 % from the read cache |
+| Saving a file from the Files app | 12.6 MB: ~1.5 min | 346.8 MB sysdiagnose: ~3.5 min |
+| Round trip phone → drive → phone → drive | — | both copies with the same SHA-256 |
+| New 128 GiB drive image on disk | 6.7 MB | 6.7 MB |
 
-On the ESP32-S2 the USB drive is the slowest part: every SCSI request makes a round trip over Wi-Fi. The ESP32-P4 board is about 10× faster (see [ESP32-P4 + ESP32-C6](#esp32-p4--esp32-c6)).
+On the ESP32-S2 the USB drive is the slowest part: every SCSI request waits for a round trip over Wi-Fi, so it suits documents, exports and chat archives. On the ESP32-P4 the read-ahead cache and batched writes make writes 8-10× faster, enough for videos and sysdiagnose archives.
 
 ---
 
@@ -258,7 +264,7 @@ On the ESP32-S2 the USB drive is the slowest part: every SCSI request makes a ro
 |---|---|
 | ESP32-P4 board (current) | Waveshare ESP32-P4-WIFI6: ESP32-P4 (400 MHz, 32 MB flash, 32 MB PSRAM) + ESP32-C6-MINI-1 Wi-Fi over SDIO (ESP-Hosted). The phone connects to the white 4-pin MX1.25 **USB** socket (high-speed port); details below. |
 | ESP32-S2 board | ESP32-S2FNR2 (4 MB flash, 2 MB PSRAM), LOLIN S2 Mini compatible; status LED on GPIO15 |
-| USB adapter for the phone | For a Lightning iPhone: a Lightning-to-USB camera adapter **with a power input**. Without external power, the board browned out at boot under the phone's power budget. |
+| USB adapter for the phone | Lightning iPhone: a Lightning-to-USB camera adapter. USB-C iPhone: a USB-A female to USB-C adapter. The ESP32-P4 board is powered from its own Type-C port; the ESP32-S2 runs on the phone's power and needs a camera adapter **with a power input** (without it, the board browned out at boot). |
 | PC | Windows x64 (tested on Windows 11) on the same network as the board, which uses 2.4 GHz Wi-Fi |
 
 AssistiveTouch must be on for the pointer to appear.
@@ -269,7 +275,7 @@ AssistiveTouch must be on for the pointer to appear.
 
 ### 1. Firmware
 
-Requirements: [PlatformIO](https://platformio.org/) with the espressif32 platform (Arduino 3.x).
+Requirements: [PlatformIO](https://platformio.org/). The `s2` environment uses the espressif32 platform (Arduino 3.x); the `p4` environment uses the [pioarduino](https://github.com/pioarduino/platform-espressif32) platform, which PlatformIO installs on the first build.
 
 ```powershell
 cd esp32s2_hid
@@ -282,7 +288,7 @@ Both environments are called `espressif32`, so after building `s2` the next `p4`
 
 **ESP32-P4, first flash:** connect the board's **Type-C** port (USB serial, CH343) and run `pio run -e p4 -t upload --upload-port COMx`. Later flashes go over Wi-Fi to `p4hid.local`.
 
-**First flash over USB:** hold BOOT, tap RST, release BOOT, then flash with esptool. The exact command is in [esp32s2_hid/README.md](esp32s2_hid/README.md#first-flash-usb-once).
+**ESP32-S2, first flash over USB:** hold BOOT, tap RST, release BOOT, then flash with esptool. The exact command is in [esp32s2_hid/README.md](esp32s2_hid/README.md#first-flash-usb-once).
 
 **Later flashes over Wi-Fi:**
 
@@ -340,7 +346,7 @@ The board is listed under *Pointer Devices → Devices* as **S2HID**.
 
 ![AssistiveTouch settings: AssistiveTouch on, Always Show Menu off, Perform Touch Gestures on, Devices lists S2HID](docs/img/phone-setup-assistivetouch.png)
 
-**Mirroring:** open *Control Center → Screen Mirroring* and choose **uxplay-windows**. The PC is reached through the USB cable (the S2HID Ethernet link), not through Wi-Fi.
+**Mirroring:** turn the phone's Wi-Fi off, then open *Control Center → Screen Mirroring* and choose **uxplay-windows**. The PC is reached through the USB cable (the board's Ethernet link, shown as S2HID on both boards). With Wi-Fi on, iOS may mirror over Wi-Fi instead.
 
 ![Control Center with Screen Mirroring active, and the Screen Mirroring list with uxplay-windows ticked](docs/img/phone-setup-mirroring.png)
 
@@ -398,7 +404,7 @@ A tap answers with JSON like:
 iPhoneLive is meant for live examination of phones that cannot be imaged, so it keeps a record of everything it does:
 
 * **Logging:** every user, API and app action goes to `log.md` / `log.jsonl` with local and UTC time. Every screenshot and every extracted file is logged with its SHA-256.
-* **No blind input:** API actions wait for a still screen before acting and report whether the screen changed. Held keys are released if the link drops (on the board, independently of the PC).
+* **No blind input:** API actions wait for a still screen before acting and report whether the screen changed. Enter is refused until the client has looked at the screen. Held keys are released if the link drops (on the board, independently of the PC).
 * **Local data:** sessions live under `%USERPROFILE%`, not in a synced folder. The API listens on 127.0.0.1 only and needs a token.
 * **Files are never overwritten:** the drive image is kept across sessions, and *New drive* keeps the old one.
 * **Device identity:** the mirrored device is published in `mirror_device.json`, so automation can refuse to work on the wrong phone.
@@ -430,19 +436,11 @@ Since 17 December 2026 the board side runs on a **Waveshare ESP32-P4-WIFI6**: an
 
 **Mirroring path.** With the phone's Wi-Fi on, iOS mirrors over Wi-Fi rather than through the board. Turn the phone's Wi-Fi off (evidence phones are in airplane mode anyway) and the session uses the USB Ethernet link. The PC program starts uxplay with `-vsync no -a`: no audio stream, and frames are shown as soon as they are decoded.
 
-| What (ESP32-P4 + C6) | Result |
-|---|---|
-| Wi-Fi throughput board ↔ PC, TCP | 34-36 Mbit/s each way |
-| Wi-Fi throughput board → PC, UDP | 54-55 Mbit/s, 1 % loss |
-| USB drive, 158 MB video, write | 1.2-1.5 MB/s average, 3.7 MB/s peak |
-| USB drive, same file, read | 2.2 MB/s average, 3.8 MB/s peak, 94 % from the board's read cache |
-| Round trip phone → drive → phone → drive | both copies with the same SHA-256 |
-| 346.8 MB sysdiagnose saved to the drive | about 3.5 min, gzip/tar test passed |
-| Settled screenshot through the API | about 40 ms |
+The measured speeds are in [Measurements](#measurements).
 
 **What changed in the firmware for the P4:** high-speed descriptors (512-byte bulk endpoints), a 2 MB read-ahead cache and batched writes for the drive in PSRAM, MAC addresses from eFuse, logging to the Type-C serial port, and a Wi-Fi throughput test (`tools/speed_test.py`).
 
-**Open:** the iPhone's link resets described under [Known limits](#known-limits). Ruled out so far: link speed (always high speed), the cable (the drive runs clean at the same time), board crashes, missing zero-length packets, failed IN transfers, data-toggle state (reset now on every CLEAR_FEATURE), and NTB packing (one datagram per NTB made no difference). The current suspect is the notification endpoint interval, which was invalid at high speed and is fixed in 1.4.7-p4.
+**Open:** the iPhone's link resets described under [Known limits](#known-limits). Ruled out so far: link speed (always high speed), the cable (the drive runs clean at the same time), board crashes, missing zero-length packets, failed IN transfers, data-toggle state (reset now on every CLEAR_FEATURE), and NTB packing (one datagram per NTB made no difference). The current suspect is the notification endpoint interval, which was invalid at high speed; 1.4.7-p4 sets a valid one, and whether that stops the resets is not confirmed yet.
 
 ---
 
@@ -456,7 +454,7 @@ esp32s2_hid/                 PlatformIO firmware, environments s2 (ESP32-S2) and
   lib/StoragePipe/           mass storage <-> TCP 5557
   lib/Log/                   RAM log served at /log
   lib/SpeedTest/             Wi-Fi throughput test without USB (TCP 5558)
-  tools/                     Python clients: s2hid.py (HID), tap_bridge.py, net_loop_test.py, ...
+  tools/                     ota_upload.ps1, speed_test.py, Python clients: s2hid.py (HID), tap_bridge.py, ...
 pc_app/iPhoneLive/           C# WinForms program (.NET 9)
   PhoneController.cs         ties HID, bridge, uxplay, drive and log together
   MirrorView.cs              capture + input on the mirrored screen

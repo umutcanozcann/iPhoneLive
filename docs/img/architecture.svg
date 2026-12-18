@@ -29,12 +29,12 @@
   <line x1="262" y1="300" x2="378" y2="300" stroke="#1d1d1f" stroke-width="6"/>
   <text x="320" y="282" text-anchor="middle" font-size="13" font-weight="600" fill="#1d1d1f">USB</text>
   <text x="320" y="326" text-anchor="middle" font-size="11" fill="#555">camera adapter</text>
-  <text x="320" y="341" text-anchor="middle" font-size="11" fill="#555">+ power</text>
+  <text x="320" y="341" text-anchor="middle" font-size="11" fill="#555">(S2: + power)</text>
 
-  <!-- ESP32-S2 -->
+  <!-- board: ESP32-P4 + C6 or ESP32-S2 -->
   <rect x="380" y="110" width="250" height="380" rx="14" fill="#f0eefc" stroke="#5b4bc4" stroke-width="3"/>
-  <text x="505" y="142" text-anchor="middle" font-size="20" font-weight="700" fill="#33268a">ESP32-S2</text>
-  <text x="505" y="161" text-anchor="middle" font-size="12" fill="#555">USB composite device, firmware 1.3.1</text>
+  <text x="505" y="142" text-anchor="middle" font-size="20" font-weight="700" fill="#33268a">ESP32-P4 + C6</text>
+  <text x="505" y="161" text-anchor="middle" font-size="12" fill="#555">or ESP32-S2 · USB composite device</text>
   <rect x="400" y="176" width="210" height="58" rx="8" fill="#fff" stroke="#4a7bd8"/>
   <text x="505" y="200" text-anchor="middle" font-size="14" font-weight="600" fill="#1d3f8a">HidPipe</text>
   <text x="505" y="220" text-anchor="middle" font-size="12" fill="#333">keyboard, 2 mice, consumer</text>
@@ -47,7 +47,7 @@
   <rect x="400" y="380" width="210" height="58" rx="8" fill="#fff" stroke="#888"/>
   <text x="505" y="404" text-anchor="middle" font-size="14" font-weight="600" fill="#444">OtaService</text>
   <text x="505" y="424" text-anchor="middle" font-size="12" fill="#333">Wi-Fi OTA + rollback, /info, /log</text>
-  <text x="505" y="470" text-anchor="middle" font-size="12" fill="#666">2.4 GHz Wi-Fi, s2hid.local</text>
+  <text x="505" y="470" text-anchor="middle" font-size="12" fill="#666">2.4 GHz Wi-Fi, p4hid.local</text>
 
   <!-- Wi-Fi links -->
   <g font-size="12" fill="#333">

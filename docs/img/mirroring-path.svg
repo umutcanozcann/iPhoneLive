@@ -15,7 +15,7 @@
     <text x="95" y="174" fill="#666">mDNS + RTSP + video</text>
 
     <rect x="230" y="80" width="170" height="110" rx="12" fill="#f0eefc" stroke="#5b4bc4" stroke-width="2"/>
-    <text x="315" y="110" font-weight="700" font-size="15">ESP32-S2</text>
+    <text x="315" y="110" font-weight="700" font-size="15">ESP32-P4 / S2</text>
     <text x="315" y="134">NCM frames ↔</text>
     <text x="315" y="154">UDP datagrams</text>
     <text x="315" y="174" fill="#666">frames forwarded as-is</text>
