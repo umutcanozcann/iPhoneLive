@@ -9,7 +9,7 @@ internal sealed class BoardApi
 {
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(5) };
 
-    public string Host { get; set; } = "s2hid.local";
+    public string Host { get; set; } = "p4hid.local";
     public string Password { get; set; } = "";
 
     private AuthenticationHeaderValue Auth =>

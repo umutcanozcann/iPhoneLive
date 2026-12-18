@@ -29,6 +29,45 @@ internal sealed class ApiServer : IAsyncDisposable
     private static bool IsTrue(string? v) => v is "1" or "true" or "True" or "yes";
     public record NoteReq(string Text);
 
+    // Enter guard. In a chat app Enter sends the message, and a phone can keep keyboard focus in
+    // an app's text field while Spotlight is drawn over it (17.12.2026: two SMS were sent that
+    // way). So the API sends Enter only when the client has looked at the screen since its last
+    // input, and only if its last typing visibly changed the screen. A newline in /api/type
+    // would be an unchecked Enter, so it is refused.
+    private readonly object _guardLock = new();
+    private bool _lookedSinceInput;
+    private bool _lastTypeUnchanged;
+
+    private void Input(bool typeUnchanged = false)
+    {
+        lock (_guardLock) { _lookedSinceInput = false; _lastTypeUnchanged = typeUnchanged; }
+    }
+
+    private void Looked()
+    {
+        lock (_guardLock) _lookedSinceInput = true;
+    }
+
+    private static bool IsEnter(string combo)
+    {
+        var parts = combo.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return parts.Length > 0 && parts[^1].ToLowerInvariant() is "enter" or "return";
+    }
+
+    private void CheckEnter(PhoneController ctl)
+    {
+        string? why;
+        lock (_guardLock)
+            why = _lastTypeUnchanged
+                ? "the last typed text did not change the screen, so it may have gone to another text field; look at the screen, and tap the result instead of pressing Enter"
+                : !_lookedSinceInput
+                    ? "look at the screen (GET /api/screen) after the last input before pressing Enter; in a chat app Enter sends the message"
+                    : null;
+        if (why == null) return;
+        ctl.Note("api", $"enter refused: {why}");
+        throw new InvalidOperationException($"enter refused: {why}");
+    }
+
     private static PhoneController.Options Opt(int? wait, bool? stable, bool? save, string? label, bool defaultStable) =>
         new(WaitChangeMs: wait ?? 2500, PreStable: stable ?? defaultStable, Save: save ?? true, Label: label);
     public async Task StartAsync(PhoneController ctl, int port, string token)
@@ -75,13 +114,19 @@ internal sealed class ApiServer : IAsyncDisposable
             session = ctl.Log.Folder,
         }));
 
-        app.MapGet("/api/screen", async (HttpContext http, string? save, string? settled, string? label) =>
+        // pathonly=1: answer with JSON (path, sha256, size) instead of the PNG bytes, for clients
+        // that read the saved file (saves sending ~370 KB per call). max=ms caps the settle wait
+        // (default 3000; a screen that keeps moving, e.g. a video, otherwise costs the full 3 s).
+        app.MapGet("/api/screen", async (HttpContext http, string? save, string? settled, string? label, string? pathonly, int? max) =>
         {
+            Looked();
             if (IsTrue(settled) || IsTrue(save))
             {
                 // settled=1: wait until the picture has not moved for 0.4 s, then save it (logged)
-                var r = await ctl.SettledScreenAsync("api", label);
+                var r = await ctl.SettledScreenAsync("api", label, Math.Clamp(max ?? 3000, 0, 10000));
                 if (r.Screenshot == null) return Results.StatusCode(503);
+                if (IsTrue(pathonly))
+                    return Results.Json(new { path = r.Screenshot, sha256 = r.Sha256, width = r.Width, height = r.Height, durationMs = r.DurationMs });
                 http.Response.Headers["X-Sha256"] = r.Sha256;
                 http.Response.Headers["X-Path"] = r.Screenshot;
                 http.Response.Headers["X-Width"] = r.Width.ToString();
@@ -99,36 +144,55 @@ internal sealed class ApiServer : IAsyncDisposable
         app.MapPost("/api/tap", async (TapReq r) =>
         {
             var (fx, fy) = Pos(r.X, r.Y, r.Px, r.Py);
+            Input();
             return Results.Json(await ctl.TapAsync("api", fx, fy, Opt(r.Wait, r.Stable, r.Save, r.Label, true)));
         });
         app.MapPost("/api/long", async (TapReq r) =>
         {
             var (fx, fy) = Pos(r.X, r.Y, r.Px, r.Py);
+            Input();
             return Results.Json(await ctl.LongPressAsync("api", fx, fy, r.Ms ?? 800, Opt(r.Wait, r.Stable, r.Save, r.Label, true)));
         });
         app.MapPost("/api/scroll", async (ScrollReq r) =>
         {
             var (fx, fy) = Pos(r.X, r.Y, r.Px, r.Py);
+            Input();
             return Results.Json(await ctl.ScrollAsync("api", fx, fy, r.N, Opt(r.Wait, false, r.Save, r.Label, false)));
         });
         app.MapPost("/api/drag", async (DragReq r) =>
-            Results.Json(await ctl.DragAsync("api", r.X1, r.Y1, r.X2, r.Y2, r.Ms ?? 400, Opt(r.Wait, true, r.Save, r.Label, true), r.Fling ?? false)));
+        {
+            Input();
+            return Results.Json(await ctl.DragAsync("api", r.X1, r.Y1, r.X2, r.Y2, r.Ms ?? 400, Opt(r.Wait, true, r.Save, r.Label, true), r.Fling ?? false));
+        });
         app.MapPost("/api/key", async (KeyReq r) =>
-            Results.Json(await ctl.KeyAsync("api", r.Combo, Opt(r.Wait, false, r.Save, r.Label, false))));
+        {
+            if (IsEnter(r.Combo)) CheckEnter(ctl);
+            Input();
+            return Results.Json(await ctl.KeyAsync("api", r.Combo, Opt(r.Wait, false, r.Save, r.Label, false)));
+        });
         app.MapPost("/api/type", async (TypeReq r) =>
         {
+            if (r.Text.Contains('\n') || r.Text.Contains('\r'))
+                throw new ArgumentException("a newline would press Enter unchecked; type the text without it, look at the screen, then send /api/key combo=enter");
+            Input();
             var (res, skipped) = await ctl.TypeAsync("api", r.Text, r.Layout ?? ctl.Settings.TypingLayout,
                 Opt(r.Wait, false, r.Save, r.Label, false));
+            // wait=0 measures nothing, so it cannot vouch for the text either
+            Input(typeUnchanged: !res.Changed);
             return Results.Json(new { result = res, skipped });
         });
         app.MapPost("/api/home", async (int? wait, bool? save, string? label) =>   // options as query parameters
-            Results.Json(await ctl.HomeAsync("api", Opt(wait, false, save, label, false))));
+        {
+            Input();
+            return Results.Json(await ctl.HomeAsync("api", Opt(wait, false, save, label, false)));
+        });
         app.MapPost("/api/cek", async (CekReq r) =>
         {
             var (fx, fy) = r.X is null && r.Px is null ? (0.5, 0.5) : Pos(r.X, r.Y, r.Px, r.Py);
+            Input();
             return Results.Json(await ctl.CekAsync("api", fx, fy, r.N ?? 13, Math.Clamp(r.Max ?? 30, 1, 500), r.Label ?? "cek", r.Top ?? false));
         });
-        app.MapPost("/api/release", () => { ctl.ReleaseAll("api"); return Results.Json(new { ok = true }); });
+        app.MapPost("/api/release", () => { Input(); ctl.ReleaseAll("api"); return Results.Json(new { ok = true }); });
         app.MapPost("/api/note", (NoteReq r) => Results.Json(new { ok = true, seq = ctl.Note("api", r.Text) }));
         await app.StartAsync();
         _app = app;

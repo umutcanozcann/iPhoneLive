@@ -14,6 +14,8 @@ internal sealed class MainForm : Form
     private int _tick;
     private bool _wantHid;      // user asked for HID: reconnect if the link drops (e.g. board reboot)
     private bool _hidRetrying;
+    private bool _wantUsb;      // user asked for the drive: re-attach it if the link drops (e.g. board reboot)
+    private bool _usbRetrying;
     private bool _infoBusy;
     private JsonElement? _info;
     private long _lastFromUsb, _lastToUsb;
@@ -257,6 +259,7 @@ internal sealed class MainForm : Form
         _wantHid = false;
         Try(() => { if (_ctl.Hid.Connected) { _ctl.ReleaseAll("app"); _ctl.Hid.Disconnect(); _ctl.Log.Write("app", "hid-disconnect", ""); } });
         Try(() => { if (_ctl.UxPlay.Running) { _ctl.UxPlay.Stop(); _ctl.Log.Write("app", "uxplay-stop", ""); } });
+        _wantUsb = false;
         Try(() => { if (_ctl.Usb.Connected) { _ctl.Usb.Disconnect(); _ctl.Log.Write("app", "usb-detach", ""); } });
         Try(() => { if (_ctl.Bridge.Running) { _ctl.Bridge.Stop(); _ctl.Log.Write("app", "bridge-stop", ""); } });
     }
@@ -304,12 +307,19 @@ internal sealed class MainForm : Form
     {
         if (_ctl.Usb.Connected)
         {
+            _wantUsb = false;
             _ctl.Usb.Disconnect();
             _ctl.Log.Write("app", "usb-detach", "");
             return;
         }
+        await AttachUsbAsync("usb-attach");
+        _wantUsb = true;
+    }
+
+    private async Task AttachUsbAsync(string action)
+    {
         await _ctl.Usb.ConnectAsync(_settings.BoardHost, _settings.MscPort, _settings.Password);
-        _ctl.Log.Write("app", "usb-attach", $"{_ctl.Usb.ImagePath} ({_ctl.Usb.Capacity / (1024 * 1024)} MiB)");
+        _ctl.Log.Write("app", action, $"{_ctl.Usb.ImagePath} ({_ctl.Usb.Capacity / (1024 * 1024)} MiB)");
     }
 
     private void Screenshot()
@@ -381,6 +391,15 @@ internal sealed class MainForm : Form
             try { await _ctl.ConnectHidAsync(); AddLog("HID reconnected"); }
             catch (Exception e) { AddLog($"HID reconnect failed: {e.Message}"); }
             _hidRetrying = false;
+        }
+        // The drive link drops when the board restarts (update, reset). Before 17.12.2026 it then
+        // stayed detached until "Attach drive" was pressed again, and the phone lost the drive.
+        if (_wantUsb && !_ctl.Usb.Connected && !_usbRetrying && _tick % 10 == 5)
+        {
+            _usbRetrying = true;
+            try { await AttachUsbAsync("usb-reattach"); AddLog("USB drive re-attached"); }
+            catch (Exception e) { AddLog($"USB drive re-attach failed: {e.Message}"); }
+            _usbRetrying = false;
         }
         if (_tick % 4 == 0 && !_infoBusy)
         {

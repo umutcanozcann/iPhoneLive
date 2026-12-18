@@ -67,6 +67,13 @@ internal sealed class UsbDrive : IDisposable
     {
         Disconnect();
         var tcp = new TcpClient { NoDelay = true };
+        // Keepalive finds a link the board no longer knows (17.12.2026: after a board restart the
+        // socket stayed "Established" on the PC, the app showed "Attached", the phone had no drive).
+        // Probes after 5 s of silence, every 2 s, 3 tries: a dead link drops in about 11 s.
+        tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+        tcp.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 5);
+        tcp.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 2);
+        tcp.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
         using (var to = new CancellationTokenSource(5000)) await tcp.ConnectAsync(host, port, to.Token);
         var net = tcp.GetStream();
         // The image decides the drive: its volume id (a new id makes the board re-enumerate USB)

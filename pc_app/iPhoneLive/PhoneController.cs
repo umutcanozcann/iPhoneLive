@@ -313,8 +313,8 @@ internal sealed class PhoneController : IDisposable
         ActAsync(src, "home", "consumer 0x0223", () => Hid.ConsumerPressAsync(0x0223), o ?? new Options());
 
     /// <summary>Waits for a settled screen and saves it (no input).</summary>
-    public Task<ActResult> SettledScreenAsync(string src, string? label) =>
-        ActAsync(src, "screenshot", label ?? "", async () => await WaitStableAsync(400, 3000),
+    public Task<ActResult> SettledScreenAsync(string src, string? label, int maxWaitMs = 3000) =>
+        ActAsync(src, "screenshot", label ?? "", async () => await WaitStableAsync(400, maxWaitMs),
             new Options(WaitChangeMs: 0, Label: label ?? "screen"), needsHid: false);
 
     // ---- cek: scroll and capture a whole list without skipping rows ----

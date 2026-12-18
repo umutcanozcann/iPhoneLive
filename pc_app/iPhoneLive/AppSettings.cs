@@ -7,7 +7,7 @@ namespace IPhoneLive;
 /// stored DPAPI-protected (readable only by this Windows user).</summary>
 internal sealed class AppSettings
 {
-    public string BoardHost { get; set; } = "s2hid.local";
+    public string BoardHost { get; set; } = "p4hid.local";
     public int HidPort { get; set; } = 5555;
     public int NetPort { get; set; } = 5556;
     public int MscPort { get; set; } = 5557;
@@ -17,9 +17,11 @@ internal sealed class AppSettings
     /// <summary>Engine options written to uxplay-windows' arguments.txt before each start.</summary>
     /// "-reset 60": the AirPlay session survives 60 s without the phone's feedback (uxplay's
     /// default 15 s ended mirroring after a short Wi-Fi outage between the board and the router).
+    /// "-vsync no": frames are shown as soon as they are decoded, not held back for audio sync.
+    /// "-a": no audio stream; an examination needs only the screen.
     public string UxPlayArguments { get; set; } = DefaultUxPlayArguments;
-    public const string DefaultUxPlayArguments = "-n uxplay-windows -nh -reset 60";
-    private const string OldDefaultUxPlayArguments = "-n uxplay-windows -nh";
+    public const string DefaultUxPlayArguments = "-n uxplay-windows -nh -reset 60 -vsync no -a";
+    private static readonly string[] OldDefaultUxPlayArguments = { "-n uxplay-windows -nh", "-n uxplay-windows -nh -reset 60" };
     public string SessionRoot { get; set; } = "";
     public string TypingLayout { get; set; } = "us";
     public int CaptureFps { get; set; } = 30;
@@ -85,7 +87,7 @@ internal sealed class AppSettings
             if (File.Exists(FilePath))
             {
                 var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
-                if (s.UxPlayArguments == OldDefaultUxPlayArguments) s.UxPlayArguments = DefaultUxPlayArguments;  // untouched old default
+                if (Array.IndexOf(OldDefaultUxPlayArguments, s.UxPlayArguments) >= 0) s.UxPlayArguments = DefaultUxPlayArguments;  // untouched old default
                 return s;
             }
         }

@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Text;
 
@@ -16,8 +16,12 @@ internal sealed class HidClient : IDisposable
     private TcpClient? _tcp;
     private NetworkStream? _stream;
     private readonly object _sendLock = new();
-    private readonly ConcurrentDictionary<int, TaskCompletionSource> _marks = new();
-    private int _nextMark;
+    // Markers ("M") are matched to the board's "M <n>" replies by order, not by number: the board
+    // numbers them from its own boot, so after a board restart the numbers no longer match ours
+    // (17.12.2026: every synced command then waited 30 s and failed). A marker joins the queue
+    // under the send lock, in the order its line goes out.
+    private readonly Queue<TaskCompletionSource> _marks = new();
+    private readonly object _markLock = new();
     private TaskCompletionSource<string>? _pending;  // reply to X / I / P
     private CancellationTokenSource? _cts;
 
@@ -95,8 +99,7 @@ internal sealed class HidClient : IDisposable
         try { _tcp?.Close(); } catch { }
         _tcp = null;
         _stream = null;
-        foreach (var m in _marks.Values) m.TrySetCanceled();
-        _marks.Clear();
+        CancelMarks();
         _pending?.TrySetCanceled();
         _keys.Clear();
         _mods = 0;
@@ -128,15 +131,23 @@ internal sealed class HidClient : IDisposable
         catch (Exception) when (ct.IsCancellationRequested) { }
         catch (Exception e) { Log?.Invoke($"HID connection lost: {e.Message}"); }
         if (!ct.IsCancellationRequested) Log?.Invoke("HID connection closed by the board");
-        foreach (var m in _marks.Values) m.TrySetCanceled();
+        CancelMarks();
+    }
+
+    private void CancelMarks()
+    {
+        List<TaskCompletionSource> all;
+        lock (_markLock) { all = _marks.ToList(); _marks.Clear(); }
+        foreach (var m in all) m.TrySetCanceled();
     }
 
     private void HandleLine(string line)
     {
-        if (line.StartsWith("M ") && int.TryParse(line.AsSpan(2), out int mark))
+        if (line.StartsWith("M "))
         {
-            foreach (var key in _marks.Keys.Where(k => k <= mark).ToList())
-                if (_marks.TryRemove(key, out var tcs)) tcs.TrySetResult();
+            TaskCompletionSource? done = null;
+            lock (_markLock) if (_marks.Count > 0) done = _marks.Dequeue();
+            done?.TrySetResult();
             return;
         }
         if (line.StartsWith("ERR")) Log?.Invoke($"HID: {line}");
@@ -162,12 +173,16 @@ internal sealed class HidClient : IDisposable
     // wheel run scrolled 82-104 px sent line by line and 235-277 px sent in one batch (the
     // board then times every report itself).
     [ThreadStatic] private static StringBuilder? t_batch;
+    [ThreadStatic] private static List<TaskCompletionSource>? t_batchMarks;
 
     private Task Batch(Action build, bool sync = true)
     {
         var outer = t_batch;
+        var outerMarks = t_batchMarks;
         var mine = new StringBuilder();
+        var mineMarks = new List<TaskCompletionSource>();
         t_batch = mine;
+        t_batchMarks = mineMarks;
         Task done = Task.CompletedTask;
         try
         {
@@ -177,8 +192,9 @@ internal sealed class HidClient : IDisposable
         finally
         {
             t_batch = outer;
-            if (outer != null) outer.Append(mine);          // nested: the outer batch sends it
-            else if (mine.Length > 0) WriteRaw(mine.ToString());
+            t_batchMarks = outerMarks;
+            if (outer != null) { outer.Append(mine); outerMarks!.AddRange(mineMarks); }  // nested: the outer batch sends it
+            else if (mine.Length > 0) WriteRaw(mine.ToString(), mineMarks);
         }
         return done;
     }
@@ -189,13 +205,18 @@ internal sealed class HidClient : IDisposable
         WriteRaw(line + "\n");
     }
 
-    private void WriteRaw(string text)
+    private void WriteRaw(string text, List<TaskCompletionSource>? marks = null)
     {
         var s = _stream ?? throw new InvalidOperationException("HID not connected");
         var data = Encoding.ASCII.GetBytes(text);
         try
         {
-            lock (_sendLock) s.Write(data, 0, data.Length);
+            lock (_sendLock)
+            {
+                if (marks is { Count: > 0 })
+                    lock (_markLock) foreach (var m in marks) _marks.Enqueue(m);
+                s.Write(data, 0, data.Length);
+            }
         }
         catch (IOException e)
         {
@@ -221,10 +242,9 @@ internal sealed class HidClient : IDisposable
     /// <summary>Completes when the board has executed everything sent so far.</summary>
     public Task SyncAsync(int timeoutMs = 30000)
     {
-        int id = Interlocked.Increment(ref _nextMark);
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _marks[id] = tcs;
-        SendLine("M");
+        if (t_batch is { } b) { b.Append("M\n"); t_batchMarks!.Add(tcs); }
+        else WriteRaw("M\n", new List<TaskCompletionSource> { tcs });
         return tcs.Task.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs));
     }
 
