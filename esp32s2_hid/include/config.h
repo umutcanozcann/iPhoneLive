@@ -12,7 +12,11 @@
 // Firmware version; can be overridden with a build flag for OTA tests
 // (PLATFORMIO_BUILD_FLAGS=-DFW_VERSION=\"1.0.1\")
 #ifndef FW_VERSION
-#define FW_VERSION     "1.3.3"
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+#define FW_VERSION     "1.4.7-p4"
+#else
+#define FW_VERSION     "1.3.4"
+#endif
 #endif
 
 // USB identity and power. bMaxPower is what the host (e.g. an iPhone) budgets for

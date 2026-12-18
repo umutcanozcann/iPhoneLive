@@ -13,6 +13,7 @@
 #include "esp32-hal-tinyusb.h"
 #include "tusb.h"
 #include "device/usbd_pvt.h"
+#include "device/dcd.h"
 
 #ifndef NET_UDP_PORT
 #define NET_UDP_PORT 5556
@@ -40,6 +41,8 @@ std::atomic<uint32_t> gUsbTxFrames{0}, gUsbTxBytes{0}, gUsbTxDropped{0};
 std::atomic<uint32_t> gUdpRejected{0};
 std::atomic<bool> gNetUp{false};      // first frame received from the USB host
 bool gNetUpLogged = false;
+uint8_t gNcmEpIn = 0;  // NCM bulk IN endpoint address, set when the descriptor is built
+uint8_t gRhport = 0;    // USB port the NCM IN endpoint lives on (set on its first transfer)
 bool gPeerLogged = false;
 
 // USB -> UDP staging buffer (USB task only)
@@ -64,8 +67,14 @@ uint16_t loadDescriptor(uint8_t *dst, uint8_t *itf) {
   if (!epNotif || !epIn || !epOut) Log::printf("[NET] ERROR: not enough free USB endpoints");
   // Bulk packet size follows the port: 64 on full speed (S2), 512 on the P4's high-speed port
   // (a 64-byte bulk endpoint is invalid at high speed).
+  gNcmEpIn = (uint8_t)(0x80 | epIn);
+  // Notification interval: at full speed bInterval is in ms (50 = 50 ms); at high speed it is an
+  // exponent, 2^(n-1) x 125 us, and must be 1..16. 50 was invalid on the P4's high-speed port;
+  // 9 = 32 ms. Suspect (17.12.2026) for the iPhone resetting the bus when it rebuilds the network
+  // interface (Wi-Fi off, phone call): it may wait for a connection notice it never polls for.
+  const uint8_t notifInterval = CFG_TUD_ENDPOINT_SIZE > 64 ? 9 : 50;
   uint8_t desc[] = {TUD_CDC_NCM_DESCRIPTOR(*itf, strIdx, macIdx, (uint8_t)(0x80 | epNotif), 64, epOut,
-                                           (uint8_t)(0x80 | epIn), CFG_TUD_ENDPOINT_SIZE, kMtu, 50, 0)};
+                                           (uint8_t)(0x80 | epIn), CFG_TUD_ENDPOINT_SIZE, kMtu, notifInterval, 0)};
   *itf += 2;
   memcpy(dst, desc, sizeof(desc));
   return sizeof(desc);
@@ -73,9 +82,19 @@ uint16_t loadDescriptor(uint8_t *dst, uint8_t *itf) {
 
 void renewFn(void *) { tud_network_recv_renew(); }
 
+// 1 = hand TinyUSB a frame only while no IN transfer is in flight, so every NTB carries one
+// datagram. Tested 17.12.2026 (1.4.6): the iPhone's clear-halt bursts happened all the same, at
+// almost no traffic, so packing is not their cause. Off by default.
+#ifndef NCM_ONE_DATAGRAM
+#define NCM_ONE_DATAGRAM 0
+#endif
+std::atomic<uint32_t> gInWaitBusy{0};  // tries that waited because an IN transfer was in flight
+
 void tryXmitFn(void *param) {
   uint32_t gen = (uint32_t)(uintptr_t)param;
-  if (gen == gTx.gen && !gTx.sent && tud_network_can_xmit(gTx.len)) {
+  bool idle = !NCM_ONE_DATAGRAM || !gNcmEpIn || !usbd_edpt_busy(gRhport, gNcmEpIn);
+  if (!idle) gInWaitBusy++;
+  if (idle && gen == gTx.gen && !gTx.sent && tud_network_can_xmit(gTx.len)) {
     tud_network_xmit(gTx.buf, gTx.len);
     gTx.sent = true;
   }
@@ -92,6 +111,7 @@ uint32_t gStallDrops = 0;
 // task then stopped reading its socket, received datagrams piled up in the Wi-Fi receive
 // buffers, and the board went deaf on Wi-Fi (HID TCP and the tunnel hellos stalled too).
 constexpr uint32_t kTxBudgetMs = 20;
+void snapshot(char why);  // below, next to the trace queue
 void xmitToUsb(const uint8_t *frame, uint16_t len) {
   if (!tud_mounted()) {
     gUsbTxDropped++;
@@ -127,6 +147,7 @@ void xmitToUsb(const uint8_t *frame, uint16_t len) {
       gStallStart = t0 ? t0 : 1;
       gStallDrops = 0;
       Log::printf("[NET] host not taking frames: dropping (waited %lu ms)", (unsigned long)took);
+      snapshot('T');
     }
     gStallDrops++;
   }
@@ -188,11 +209,31 @@ struct TraceEv {
 };
 QueueHandle_t gTraceQ = nullptr;
 std::atomic<uint32_t> gTrCtrl{0}, gTrCtrlFail{0}, gTrOutXfers{0}, gTrOutBytes{0}, gTrInXfers{0}, gTrInBytes{0};
+// NCM bulk IN diagnostics (P4 high speed, 17.12.2026: the phone cleared the IN endpoint halt and
+// reset the bus): transfers started whose length is a whole number of packets (the host then
+// needs a zero-length packet to end the transfer), zero-length packets started, failed transfers.
+std::atomic<uint32_t> gInFullPkt{0}, gInZlp{0}, gInFail{0};
+std::atomic<uint32_t> gInMulti{0};  // NTBs sent with more than one datagram
+std::atomic<uint32_t> gToggleResets{0};  // CLEAR_FEATURE(ENDPOINT_HALT) on a running NCM endpoint
+// IN endpoint snapshot, taken on the first clear-halt of a burst and when the host stops taking
+// frames: does the board still have a transfer armed, do completions continue, what was sent last.
+std::atomic<uint32_t> gInStarts{0};
+volatile uint16_t gLastInLen = 0;
+uint8_t gLastInHdr[12] = {};
+uint32_t gLastHaltMs = 0;
 uint8_t *volatile gLastOutBuf[16] = {};
 uint32_t gTrXferLogged = 0;
 
 void trace(const TraceEv &e) {
   if (gTraceQ) xQueueSend(gTraceQ, &e, 0);
+}
+
+// why: H first clear-halt of a burst, T host stopped taking frames, O interface opened
+void snapshot(char why) {
+  TraceEv e = {'S', (uint8_t)why, (uint8_t)tud_speed_get(), (uint8_t)(gNcmEpIn && usbd_edpt_busy(gRhport, gNcmEpIn)),
+               (uint16_t)gInStarts.load(), (uint16_t)gTrInXfers.load(), gLastInLen, millis(), 12, {0}};
+  memcpy(e.data, gLastInHdr, 12);
+  trace(e);
 }
 
 void drainTrace() {
@@ -203,6 +244,14 @@ void drainTrace() {
         Log::printf("[NCM] ctrl stage %u type 0x%02X req 0x%02X val 0x%04X idx %u len %u -> %s", e.a, e.b, e.c, e.v,
                     e.i, e.l, e.n ? "ok" : "STALL");
         break;
+      case 'S': {
+        char hex[3 * 12 + 1];
+        for (int k = 0; k < 12; k++) sprintf(hex + 3 * k, "%02X ", e.data[k]);
+        hex[3 * 12] = 0;
+        Log::printf("[NCM] snap %c speed %s in_busy %u in_started %u in_done %u last_len %u hdr %s", e.a,
+                    e.b == TUSB_SPEED_HIGH ? "high" : (e.b == TUSB_SPEED_FULL ? "full" : "other"), e.c, e.v, e.i, e.l, hex);
+        break;
+      }
       case 'O':
         Log::printf("[NCM] open itf %u alt %u class 0x%02X -> %u bytes", e.a, e.b, e.c, (unsigned)e.n);
         break;
@@ -231,6 +280,15 @@ String infoFields() {
   s += ",\"ncm_out_bytes\":" + String(gTrOutBytes.load());
   s += ",\"ncm_in_xfers\":" + String(gTrInXfers.load());
   s += ",\"ncm_in_bytes\":" + String(gTrInBytes.load());
+  s += ",\"ncm_in_full_pkt\":" + String(gInFullPkt.load());
+  s += ",\"ncm_in_zlp\":" + String(gInZlp.load());
+  s += ",\"ncm_in_fail\":" + String(gInFail.load());
+  s += ",\"ncm_toggle_resets\":" + String(gToggleResets.load());
+  s += ",\"ncm_one_datagram\":" + String(NCM_ONE_DATAGRAM ? "true" : "false");
+  s += ",\"ncm_in_multi\":" + String(gInMulti.load());
+  s += ",\"ncm_in_wait_busy\":" + String(gInWaitBusy.load());
+  s += ",\"usb_speed\":\"" + String(tud_speed_get() == TUSB_SPEED_HIGH ? "high" : "full") + "\"";
+  s += ",\"ncm_in_started\":" + String(gInStarts.load());
   s += ",\"net_up\":" + String(gNetUp ? "true" : "false");
   s += ",\"net_peer\":" + String(gHasPeer ? "true" : "false");
   s += ",\"net_usb_rx_frames\":" + String(gUsbRxFrames.load());
@@ -291,6 +349,21 @@ extern "C" {
 bool __real_netd_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t const *request);
 bool __wrap_netd_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t const *request) {
   bool r = __real_netd_control_xfer_cb(rhport, stage, request);
+  // CLEAR_FEATURE(ENDPOINT_HALT) must reset the endpoint's data toggle to DATA0 even when the
+  // endpoint is not halted (USB 2.0, 9.4.5); TinyUSB does it only for a halted endpoint. Done here
+  // to follow the spec. It did not stop the iPhone's clear-halt bursts on the NCM IN endpoint
+  // (17.12.2026, 1.4.4), so it is not their cause. The core forwards this request to the class driver.
+  if (stage == CONTROL_STAGE_SETUP && request->bmRequestType == 0x02 && request->bRequest == TUSB_REQ_CLEAR_FEATURE &&
+      request->wValue == TUSB_REQ_FEATURE_EDPT_HALT) {
+    uint8_t ep = (uint8_t)request->wIndex;
+    if (millis() - gLastHaltMs > 1000) snapshot('H');
+    gLastHaltMs = millis();
+    if (!usbd_edpt_stalled(rhport, ep)) {
+      dcd_edpt_clear_stall(rhport, ep);  // DWC2: clears STALL (not set) and sets DATA0
+      gToggleResets++;
+    }
+    r = true;  // a standard request; the core acknowledges it anyway
+  }
   if (stage == CONTROL_STAGE_SETUP) gTrCtrl++;
   if (!r) gTrCtrlFail++;
   if (stage == CONTROL_STAGE_SETUP || !r) {
@@ -304,6 +377,7 @@ bool __wrap_netd_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_req
 uint16_t __real_netd_open(uint8_t rhport, tusb_desc_interface_t const *itf_desc, uint16_t max_len);
 uint16_t __wrap_netd_open(uint8_t rhport, tusb_desc_interface_t const *itf_desc, uint16_t max_len) {
   uint16_t n = __real_netd_open(rhport, itf_desc, max_len);
+  snapshot('O');
   TraceEv e = {'O', itf_desc->bInterfaceNumber, itf_desc->bAlternateSetting, itf_desc->bInterfaceClass, 0, 0, 0, n, 0, {0}};
   trace(e);
   return n;
@@ -319,6 +393,25 @@ void __wrap_netd_reset(uint8_t rhport) {
 bool __real_usbd_edpt_xfer(uint8_t rhport, uint8_t ep_addr, uint8_t *buffer, uint16_t total_bytes, bool is_isr);
 bool __wrap_usbd_edpt_xfer(uint8_t rhport, uint8_t ep_addr, uint8_t *buffer, uint16_t total_bytes, bool is_isr) {
   if (!(ep_addr & 0x80)) gLastOutBuf[ep_addr & 0x0F] = buffer;  // remember where OUT data lands
+  else if (ep_addr == gNcmEpIn) {
+    gRhport = rhport;
+    gInStarts++;
+    gLastInLen = total_bytes;
+    if (buffer && total_bytes >= 12) {
+      memcpy(gLastInHdr, buffer, 12);
+      uint16_t ndp = buffer[10] | (buffer[11] << 8);  // NTH16 wNdpIndex
+      if (ndp + 8 <= total_bytes && memcmp(buffer + ndp, "NCM0", 4) == 0) {
+        uint16_t ndpLen = buffer[ndp + 4] | (buffer[ndp + 5] << 8);
+        // count filled entries: TinyUSB sizes the NDP for the maximum number of datagrams
+        int used = 0;
+        for (uint32_t e = ndp + 8; e + 4 <= (uint32_t)ndp + ndpLen && e + 4 <= total_bytes; e += 4)
+          if (buffer[e] | buffer[e + 1] | buffer[e + 2] | buffer[e + 3]) used++;
+        if (used > 1) gInMulti++;
+      }
+    }
+    if (total_bytes == 0) gInZlp++;
+    else if (total_bytes % CFG_TUD_ENDPOINT_SIZE == 0) gInFullPkt++;
+  }
   return __real_usbd_edpt_xfer(rhport, ep_addr, buffer, total_bytes, is_isr);
 }
 
@@ -329,6 +422,7 @@ bool __real_netd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, 
 bool __wrap_netd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint32_t xferred_bytes) {
   TraceEv e = {'X', ep_addr, (uint8_t)result, 0, 0, 0, 0, xferred_bytes, 0, {0}};
   if (ep_addr & 0x80) {
+    if (ep_addr == gNcmEpIn && result != XFER_RESULT_SUCCESS) gInFail++;
     gTrInXfers++;
     gTrInBytes += xferred_bytes;
   } else {
