@@ -504,4 +504,4 @@ It is distributed in the hope that it will be useful, but **without any warranty
 
 ## Trademarks
 
-iPhone, iOS, AirPlay and Lightning are trademarks of Apple Inc., registered in the U.S. and other countries. iPhoneLive is an independent project; it is not affiliated with, authorized, sponsored or otherwise approved by Apple Inc. "iPhone" in the name only describes the devices it works with.
+iPhone, AirPlay and Lightning are trademarks of Apple Inc., registered in the U.S. and other countries. iPhoneLive is an independent project; it is not affiliated with, authorized, sponsored or otherwise approved by Apple Inc. "iPhone" in the name only describes the devices it works with.
