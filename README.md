@@ -501,3 +501,7 @@ Copyright (C) 2026 Umut Can ÖZCAN
 iPhoneLive (the firmware, the PC program, the tools and the documentation in this repository) is free software. You can redistribute it and/or modify it under the terms of the **GNU General Public License, version 3**, as published by the Free Software Foundation. The full text is in [LICENSE](LICENSE).
 
 It is distributed in the hope that it will be useful, but **without any warranty**, without even the implied warranty of merchantability or fitness for a particular purpose. See the license for details.
+
+## Trademarks
+
+iPhone, iOS, AirPlay and Lightning are trademarks of Apple Inc., registered in the U.S. and other countries. iPhoneLive is an independent project; it is not affiliated with, authorized, sponsored or otherwise approved by Apple Inc. "iPhone" in the name only describes the devices it works with.
